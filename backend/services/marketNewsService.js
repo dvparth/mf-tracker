@@ -6,7 +6,6 @@ const MAX_ARTICLES = 30;
 const MAX_FEED_ITEMS = 100;
 const MAX_TITLE_LENGTH = 240;
 const MAX_SUMMARY_LENGTH = 1000;
-const DEFAULT_MAX_ARTICLES_PER_SOURCE = 2;
 const DEFAULT_DUPLICATE_SIMILARITY = 0.86;
 const MAX_ARTICLE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -45,15 +44,17 @@ const SOURCE_PROVIDERS = [
 
 const TOPIC_PATTERNS = [
   ['RBI monetary policy', /\b(RBI|monetary policy|repo rate|reverse repo)\b/i],
+  ['SEBI and fund regulation', /\b(SEBI|Securities and Exchange Board|mutual fund regulations?|fund rules)\b/i],
+  ['Liquidity conditions', /\b(liquidity conditions?|system liquidity|liquidity deficit|liquidity surplus)\b/i],
   ['Inflation', /\b(inflation|CPI|consumer price)\b/i],
-  ['Interest rates', /\b(interest rates?|bond yields?|yields?|debt)\b/i],
+  ['Interest rates', /\b(interest rates?|bond yields?|yields?|repo rate|bank rate|policy rate)\b/i],
   ['GDP and economic growth', /\b(GDP|economic growth|growth rate)\b/i],
   ['FII/FPI flows', /\b(FII|FPI|foreign institutional|foreign portfolio)\b/i],
   ['DII flows', /\b(DII|domestic institutional)\b/i],
-  ['Mutual fund flows', /\b(mutual fund|mutual funds|AMC|AUM)\b/i],
+  ['Mutual fund flows', /\b(mutual fund flows?|fund inflows?|fund outflows?|AMFI (?:data|flows?)|AUM (?:growth|rises?|falls?|declines?)|assets under management)\b/i],
   ['SIP trends', /\b(SIP|systematic investment)\b/i],
   ['Equity markets', /\b(equity|stocks?|Nifty|Sensex|indices|market)\b/i],
-  ['Debt markets', /\b(debt market|bonds?|gilts?|government securities)\b/i],
+  ['Debt markets', /\b(debt markets?|bond markets?|bonds?|gilts?|government securities|corporate bonds?)\b/i],
   ['Corporate earnings', /\b(earnings?|results?|profit|revenue)\b/i],
   ['Banking', /\b(banks?|banking|RBI)\b/i],
   ['Information technology', /\b(information technology|IT services?|HCL|TCS|Infosys|Wipro)\b/i],
@@ -182,7 +183,14 @@ function classifyArticle(title, summary) {
   } else if (/\b(rose|fell|gained|lost|up \d|down \d|return(?:ed)?|rallied|declined|surged|dropped)\b/i.test(text)) {
     eventType = 'historical-performance';
     eventLabel = 'Reported historical movement';
-  } else if (relevantTopics.some((topic) => ['RBI monetary policy', 'Inflation', 'GDP and economic growth'].includes(topic))) {
+  } else if (relevantTopics.some((topic) => [
+    'RBI monetary policy',
+    'SEBI and fund regulation',
+    'Liquidity conditions',
+    'Inflation',
+    'Interest rates',
+    'GDP and economic growth',
+  ].includes(topic))) {
     eventType = 'policy-or-economic-data';
     eventLabel = 'Policy or economic data';
   } else if (relevantTopics.includes('Equity markets') || relevantTopics.includes('Debt markets')) {
@@ -192,9 +200,12 @@ function classifyArticle(title, summary) {
 
   const eventSignificance = relevantTopics.some((topic) => [
     'RBI monetary policy',
+    'SEBI and fund regulation',
+    'Liquidity conditions',
     'Inflation',
     'GDP and economic growth',
     'Interest rates',
+    'Mutual fund flows',
   ].includes(topic))
     ? 'high'
     : relevantTopics.some((topic) => ['Equity markets', 'Debt markets', 'FII/FPI flows', 'DII flows'].includes(topic))
@@ -211,6 +222,84 @@ function classifyArticle(title, summary) {
     eventSignificance,
     containsReportedNumber,
   };
+}
+
+const HIGH_RELEVANCE_TOPICS = new Set([
+  'RBI monetary policy',
+  'SEBI and fund regulation',
+  'Liquidity conditions',
+  'Inflation',
+  'Interest rates',
+  'Debt markets',
+  'Mutual fund flows',
+  'SIP trends',
+  'GDP and economic growth',
+]);
+const MEDIUM_RELEVANCE_TOPICS = new Set(['FII/FPI flows', 'DII flows', 'Equity markets']);
+const LOW_VALUE_HEADLINE = /\b(list(?:icle)?|top[- ]?(?:\d+|ten)|best[- ]performing|best\s+(?:funds?|stocks?)|stock tips?|stock picks?|stock[- ]watch|stocks? to (?:buy|sell)|multibagger|return rankings?|rankings?|IPO|price target|analyst(?:s)?(?: target| commentary| recommendation)?|analysts?[- ]roundups?|celebrity[- ]investors?|investor opinions?|dividend(?:s| growth| yield)?|buybacks?|share repurchases?|stock splits?|bonus issues?)\b/i;
+const COMPANY_ONLY_EVENT_TYPES = new Set([
+  'analyst-price-target',
+  'company-guidance',
+  'forecast',
+  'reported-results',
+  'realized-return',
+  'historical-performance',
+]);
+
+function scoreArticleRelevance(article) {
+  const topics = new Set((article.relevantTopics || []).map(String));
+  const text = `${article.title || ''} ${article.summary || ''}`;
+  const hasHighTopic = [...HIGH_RELEVANCE_TOPICS].some((topic) => topics.has(topic));
+  const hasMediumTopic = [...MEDIUM_RELEVANCE_TOPICS].some((topic) => topics.has(topic));
+  const isBroadEquityEvent = topics.has('Equity markets')
+    && /\b(Nifty|Sensex|broad market|equity market|stock market|indices|market indices)\b/i.test(text);
+  let score = hasHighTopic ? 100 : (hasMediumTopic && isBroadEquityEvent ? 65 : 0);
+
+  if (LOW_VALUE_HEADLINE.test(text)) score = Math.max(0, score - 100);
+  if (COMPANY_ONLY_EVENT_TYPES.has(article.eventType)) score = Math.max(0, score - 55);
+  return score;
+}
+
+function scoreArticleQuality(article) {
+  const freshness = Number(article.rankingFactors?.freshness)
+    || (article.articleFreshness === 'fresh' ? 25 : article.articleFreshness === 'recent' ? 15 : 5);
+  const source = article.sourceReliability === 'official' || article.verificationStatus === 'official-source'
+    ? 25
+    : article.sourceConfidence === 'high' ? 18 : 10;
+  const significance = article.eventSignificance === 'high' ? 20
+    : article.eventSignificance === 'medium' ? 12 : 5;
+  const titleQuality = String(article.title || '').trim().length >= 16 ? 4 : 0;
+  return freshness + source + significance + titleQuality;
+}
+
+function isMacroMarketArticle(article) {
+  if (!article || article.sourceConfidence !== 'high'
+    || !['official', 'publisher'].includes(article.sourceReliability)
+    || !canonicalArticleKey(article.sourceUrl)) return false;
+  if (LOW_VALUE_HEADLINE.test(`${article.title || ''} ${article.summary || ''}`)) return false;
+  if (!SOURCE_PROVIDERS.some((provider) => isValidSourceUrl(article.sourceUrl, new Set([
+    new URL(provider.sourceUrl).hostname.replace(/^www\./, '').toLowerCase(),
+  ])))) return false;
+  const text = `${article.title || ''} ${article.summary || ''}`;
+  if (COMPANY_ONLY_EVENT_TYPES.has(article.eventType) && article.eventType !== 'historical-performance') return false;
+  const topics = new Set((article.relevantTopics || []).map(String));
+  const broadMarketMovement = /\b(Nifty|Sensex|broad market|equity market|stock market|indices|market indices)\b/i.test(text)
+    && /\b(fell|declined|dropped|rose|rallied|gained|closed|movement|trading)\b/i.test(text);
+  if (article.eventType === 'historical-performance') {
+    const aggregateFlow = ['Mutual fund flows', 'FII/FPI flows', 'DII flows']
+      .some((topic) => topics.has(topic))
+      && /\b(inflows?|outflows?|flows?)\b/i.test(text);
+    return (topics.has('Equity markets') && broadMarketMovement) || aggregateFlow;
+  }
+  if (topics.has('SEBI and fund regulation')
+    && !/\b(regulat(?:ion|ory)|rules?|circular|orders?|ban|penalt(?:y|ies)|action|compliance|guidelines?|norms|disclosures?|restrictions?)\b/i.test(text)) {
+    return false;
+  }
+  const hasSpecificMacroTopic = [...HIGH_RELEVANCE_TOPICS].some((topic) => topics.has(topic));
+  if (hasSpecificMacroTopic) return true;
+  return topics.has('Equity markets')
+    && broadMarketMovement
+    && ['market-movement', 'historical-performance'].includes(article.eventType);
 }
 
 function parseFeedXmlDetailed(xml, provider, fetchedAt, now) {
@@ -451,27 +540,48 @@ function deduplicateArticles(articles) {
 }
 
 function selectDiverseArticles(articles, limit = MAX_ARTICLES) {
-  const maxPerSource = Math.max(1, Math.min(MAX_ARTICLES, Math.floor(positiveNumberFromEnv(
-    'MARKET_NEWS_PER_SOURCE_LIMIT',
-    DEFAULT_MAX_ARTICLES_PER_SOURCE,
-  ))));
-  const sorted = [...articles].sort((a, b) => (
-    Number(b.rankingScore || 0) - Number(a.rankingScore || 0)
+  const remaining = articles.map((article) => {
+    const relevanceScore = scoreArticleRelevance(article);
+    const qualityScore = scoreArticleQuality(article);
+    return {
+      ...article,
+      relevanceScore,
+      qualityScore,
+      rankingScore: relevanceScore * 100 + qualityScore,
+    };
+  });
+  remaining.sort((a, b) => (
+    Number(b.relevanceScore || 0) - Number(a.relevanceScore || 0)
+    || Number(b.qualityScore || 0) - Number(a.qualityScore || 0)
     || new Date(b.publishedAt) - new Date(a.publishedAt)
   ));
-  const counts = new Map();
+  const publisherCounts = new Map();
   const selected = [];
-  for (const article of sorted) {
+  while (remaining.length && selected.length < limit) {
+    const best = remaining[0];
+    const nearEqualCandidates = remaining
+      .map((article, index) => ({ article, index }))
+      .filter(({ article }) => (
+        article.relevanceScore === best.relevanceScore
+        && article.qualityScore >= best.qualityScore - 5
+      ));
+    nearEqualCandidates.sort((left, right) => (
+      (publisherCounts.get(left.article.sourceName || 'Unknown') || 0)
+        - (publisherCounts.get(right.article.sourceName || 'Unknown') || 0)
+      || right.article.qualityScore - left.article.qualityScore
+      || new Date(right.article.publishedAt) - new Date(left.article.publishedAt)
+      || left.index - right.index
+    ));
+    const chosen = nearEqualCandidates[0];
+    const [article] = remaining.splice(chosen.index, 1);
     const source = article.sourceName || 'Unknown';
-    const count = counts.get(source) || 0;
-    if (count >= maxPerSource) continue;
-    counts.set(source, count + 1);
-    const reasons = [];
-    if (article.relevantTopics?.length) {
-      reasons.push(`relevant to ${article.relevantTopics.slice(0, 2).join(' and ')}`);
-    } else {
-      reasons.push('general market coverage');
-    }
+    publisherCounts.set(source, (publisherCounts.get(source) || 0) + 1);
+    const relevantReasons = (article.relevantTopics || [])
+      .filter((topic) => HIGH_RELEVANCE_TOPICS.has(topic) || MEDIUM_RELEVANCE_TOPICS.has(topic))
+      .slice(0, 2);
+    const reasons = article.relevanceScore
+      ? [`relevant to ${relevantReasons.join(' and ') || 'market developments'}`]
+      : ['general market coverage'];
     if (article.sourceReliability === 'official' && article.eventType === 'policy-or-economic-data') {
       reasons.push('official regulatory source');
     }
@@ -482,7 +592,6 @@ function selectDiverseArticles(articles, limit = MAX_ARTICLES) {
       ...article,
       selectionReason: `Selected for ${reasons.join('; ')}.`,
     });
-    if (selected.length >= limit) break;
   }
   return selected;
 }
@@ -647,6 +756,9 @@ module.exports = {
   parseFeedXml,
   canonicalizeArticleUrl,
   classifyArticle,
+  scoreArticleRelevance,
+  scoreArticleQuality,
+  isMacroMarketArticle,
   deduplicateArticles,
   selectDiverseArticles,
   sanitizeUntrustedText,

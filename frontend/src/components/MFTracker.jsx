@@ -12,7 +12,6 @@ import Chip from '@mui/material/Chip';
 import Skeleton from '@mui/material/Skeleton';
 import Stack from '@mui/material/Stack';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import HealthAndSafetyOutlinedIcon from '@mui/icons-material/HealthAndSafetyOutlined';
 import TipsAndUpdatesOutlinedIcon from '@mui/icons-material/TipsAndUpdatesOutlined';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
@@ -31,48 +30,64 @@ import InsightCard from './ui/InsightCard';
 import InfoTooltip from './ui/InfoTooltip';
 import { BACKEND_URL } from '../config/env';
 
-function getPortfolioHealth(rows, totals) {
+function getLargestFundAllocation(rows, totals) {
     const validRows = rows.filter((row) => Number.isFinite(row.marketValue) && row.marketValue > 0);
-    const largest = validRows[0];
+    const largest = validRows.slice().sort((a, b) => b.marketValue - a.marketValue)[0];
     const largestPct = largest && totals.marketValue ? (largest.marketValue / totals.marketValue) * 100 : 0;
-    const returnPct = totals.principal ? (totals.profit / totals.principal) * 100 : 0;
-    const fundCount = validRows.length;
-    let score = 55;
-    if (fundCount >= 4) score += 15;
-    if (fundCount >= 7) score += 8;
-    if (largestPct <= 30) score += 14;
-    else if (largestPct <= 40) score += 7;
-    else score -= 8;
-    if (returnPct > 0) score += 10;
-    if (returnPct < -5) score -= 12;
-    score = Math.max(0, Math.min(100, Math.round(score)));
-
-    const status = score >= 78 ? 'Healthy' : score >= 62 ? 'Balanced' : score >= 45 ? 'Needs attention' : 'High concentration';
-    const tone = score >= 78 ? 'success' : score >= 62 ? 'primary' : score >= 45 ? 'warning' : 'error';
-    const concentration = largestPct > 40 ? 'High' : largestPct > 30 ? 'Moderate' : 'Comfortable';
-    const diversification = fundCount >= 7 ? 'Broad' : fundCount >= 4 ? 'Good' : 'Limited';
-    const trend = returnPct >= 0 ? 'Positive' : 'Negative';
-
-    return { score, status, tone, largestPct, largest, concentration, diversification, trend, returnPct };
+    const concentration = largestPct >= 45 ? 'High'
+        : largestPct >= 30 ? 'Moderate' : 'Below reference';
+    const tone = largestPct >= 45 ? 'warning' : 'primary';
+    return { largestPct, largest, concentration, tone };
 }
 
-function buildTakeaways(rows, totals, health) {
+export function getPreviousNavMovement(rows) {
+    const rowsWithPreviousNav = rows.filter((row) => (
+        Number.isFinite(row.prevDelta)
+        && Number.isFinite(row.hist?.[0]?.marketValue)
+        && Boolean(row.hist?.[0]?.date)
+    ));
+    const previousDates = new Set(rowsWithPreviousNav.map((row) => row.hist[0].date));
+    const currentDates = new Set(rows.map((row) => row.latestDate).filter(Boolean));
+    const previousValue = rowsWithPreviousNav.reduce((sum, row) => sum + row.hist[0].marketValue, 0);
+    const hasComparableDates = rows.length > 0
+        && rowsWithPreviousNav.length === rows.length
+        && previousDates.size === 1
+        && currentDates.size === 1
+        && rows.every((row) => Boolean(row.latestDate));
+    const change = rowsWithPreviousNav.reduce((sum, row) => sum + row.prevDelta, 0);
+    const changePct = hasComparableDates && previousValue > 0
+        ? Math.round((change / previousValue) * 10_000) / 100
+        : null;
+
+    return {
+        prevDelta: change,
+        prevDeltaPct: changePct,
+        previousNavCount: rowsWithPreviousNav.length,
+        previousNavDate: hasComparableDates ? [...previousDates][0] : null,
+    };
+}
+
+function buildTakeaways(rows, totals, allocationSummary) {
     const takeaways = [];
     const rowsByProfit = rows.filter((row) => Number.isFinite(row.profit)).sort((a, b) => b.profit - a.profit);
     const best = rowsByProfit[0];
     const worst = rowsByProfit[rowsByProfit.length - 1];
-    if (Number.isFinite(totals.prevDelta)) {
+    if (totals.previousNavCount > 0) {
+        const period = totals.previousNavDate
+            ? `since the shared previous NAV date (${totals.previousNavDate})`
+            : 'across each fund’s previous available NAV; observation dates may differ';
         takeaways.push({
             tone: totals.prevDelta >= 0 ? 'positive' : 'caution',
-            title: totals.prevDelta >= 0 ? 'Portfolio moved up recently' : 'Portfolio moved down recently',
-            text: `${formatCurrency(Math.abs(totals.prevDelta))} ${totals.prevDelta >= 0 ? 'gain' : 'drop'} versus the previous available NAV.`
+            title: 'Aggregate NAV movement',
+            text: `${formatCurrency(totals.prevDelta)} net movement ${period}.`
         });
     }
-    if (health.largest) {
+    if (allocationSummary.largest) {
+        const highAllocation = allocationSummary.largestPct >= 45;
         takeaways.push({
-            tone: health.largestPct > 40 ? 'caution' : 'neutral',
-            title: health.largestPct > 40 ? 'One fund dominates your portfolio' : 'Largest fund weight is manageable',
-            text: `${formatFundName(health.largest.scheme_name)} is ${health.largestPct.toFixed(1)}% of your portfolio.`
+            tone: highAllocation ? 'caution' : 'neutral',
+            title: highAllocation ? 'One fund has a high allocation' : 'Largest fund allocation',
+            text: `${formatFundName(allocationSummary.largest.scheme_name)} is ${allocationSummary.largestPct.toFixed(1)}% of your portfolio.`
         });
     }
     if (best && worst && best.scheme_code !== worst.scheme_code) {
@@ -294,6 +309,7 @@ export default function MFTracker({ user, demo = false }) {
                 acc.month3 += Number((r.months && r.months[2] && r.months[2].marketValue) || 0);
                 return acc;
             }, { principal: 0, marketValue: 0, profit: 0, prevDelta: 0, month1: 0, month2: 0, month3: 0 });
+            Object.assign(totals, getPreviousNavMovement(rowsWithMonths));
             const sortedRows = rowsWithMonths.slice().sort((a, b) => {
                 const av = Number.isFinite(a.marketValue) ? a.marketValue : -Infinity;
                 const bv = Number.isFinite(b.marketValue) ? b.marketValue : -Infinity;
@@ -304,8 +320,8 @@ export default function MFTracker({ user, demo = false }) {
                     currentValue: Number.isFinite(totals.marketValue) ? totals.marketValue : null,
                     investedAmount: Number.isFinite(totals.principal) ? totals.principal : null,
                     totalProfitLoss: Number.isFinite(totals.profit) ? totals.profit : null,
-                    oneDayChange: Number.isFinite(totals.prevDelta) ? totals.prevDelta : null,
-                    oneDayChangePct: totals.month1 ? (totals.prevDelta / totals.month1) : null,
+                    oneDayChange: totals.previousNavDate ? totals.prevDelta : null,
+                    oneDayChangePct: totals.prevDeltaPct,
                     latestDate,
                     fetchedAt: navFetchedAt,
                 },
@@ -318,7 +334,7 @@ export default function MFTracker({ user, demo = false }) {
                     marketValue: Number.isFinite(r.marketValue) ? r.marketValue : null,
                     profit: Number.isFinite(r.profit) ? r.profit : null,
                     oneDayChange: Number.isFinite(r.prevDelta) ? r.prevDelta : null,
-                    oneDayChangePct: (r.hist && r.hist[0] && Number.isFinite(r.hist[0].marketValue) && Number.isFinite(r.prevDelta)) ? (r.prevDelta / r.hist[0].marketValue) : null,
+                    oneDayChangePct: (r.hist && r.hist[0] && Number.isFinite(r.hist[0].marketValue) && r.hist[0].marketValue > 0 && Number.isFinite(r.prevDelta)) ? (r.prevDelta / r.hist[0].marketValue) * 100 : null,
                     latestDate: r.latestDate || null,
                 }))
             };
@@ -448,6 +464,7 @@ export default function MFTracker({ user, demo = false }) {
         acc.month3 += Number((r.months && r.months[2] && r.months[2].marketValue) || 0);
         return acc;
     }, { principal: 0, marketValue: 0, profit: 0, prevDelta: 0, month1: 0, month2: 0, month3: 0 });
+    Object.assign(totals, getPreviousNavMovement(rowsWithMonths));
 
     // sort rows by marketValue descending for display (null/invalid marketValues go last)
     const sortedRows = rowsWithMonths.slice().sort((a, b) => {
@@ -477,8 +494,8 @@ export default function MFTracker({ user, demo = false }) {
         label: formatFundName(row.scheme_name),
         value: row.marketValue
     }));
-    const health = getPortfolioHealth(sortedRows, totals);
-    const takeaways = buildTakeaways(sortedRows, totals, health);
+    const allocationSummary = getLargestFundAllocation(sortedRows, totals);
+    const takeaways = buildTakeaways(sortedRows, totals, allocationSummary);
 
 
 
@@ -499,7 +516,7 @@ export default function MFTracker({ user, demo = false }) {
                             {user?.name ? `${user.name}'s portfolio` : 'Portfolio dashboard'}
                         </Typography>
                         <Typography component="p" sx={{ color: 'text.secondary', fontWeight: 450, fontSize: { xs: 14, sm: 15.5 }, mt: 0.75, maxWidth: 660 }}>
-                            {demo ? 'A read-only sample built with real mutual fund NAV data. Sign in to add and edit your own funds.' : 'A calm view of allocation, movement, concentration, and fund-level signals.'}
+                            {demo ? 'A read-only sample built with real mutual fund NAV data. Sign in to add and edit your own funds.' : 'A calm view of fund allocation, NAV movement, and fund-level signals.'}
                         </Typography>
                     </Box>
                     <Box role="group" aria-label="dashboard controls" sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
@@ -529,7 +546,7 @@ export default function MFTracker({ user, demo = false }) {
                 </Suspense>
 
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '0.82fr 1.18fr' }, gap: 2, mb: 2 }}>
-                    <SectionCard title="Portfolio Health" eyebrow="At a glance" variant="tinted">
+                    <SectionCard title="Fund Allocation" eyebrow="At a glance" variant="tinted">
                         <Box sx={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: 2, alignItems: 'center' }}>
                             <Box sx={(theme) => ({
                                 width: 92,
@@ -537,28 +554,27 @@ export default function MFTracker({ user, demo = false }) {
                                 borderRadius: '50%',
                                 display: 'grid',
                                 placeItems: 'center',
-                                background: `conic-gradient(${theme.palette[health.tone].main} ${health.score * 3.6}deg, ${theme.palette.divider} 0deg)`,
+                                background: `conic-gradient(${theme.palette[allocationSummary.tone].main} ${Math.min(100, Math.max(0, allocationSummary.largestPct)) * 3.6}deg, ${theme.palette.divider} 0deg)`,
                                 boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.8)'
                             })}>
                                 <Box sx={{ width: 68, height: 68, borderRadius: '50%', bgcolor: '#fff', display: 'grid', placeItems: 'center', textAlign: 'center' }}>
                                     <Box>
-                                        <Typography sx={{ fontSize: 24, fontWeight: 760, lineHeight: 1 }}>{health.score}</Typography>
-                                        <Typography sx={{ fontSize: 10, color: 'text.secondary', fontWeight: 650 }}>score</Typography>
+                                        <Typography sx={{ fontSize: 21, fontWeight: 760, lineHeight: 1 }}>{allocationSummary.largestPct.toFixed(1)}%</Typography>
+                                        <Typography sx={{ fontSize: 10, color: 'text.secondary', fontWeight: 650 }}>allocation</Typography>
                                     </Box>
                                 </Box>
                             </Box>
                             <Box>
                                 <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.75, flexWrap: 'wrap' }}>
-                                    <HealthAndSafetyOutlinedIcon color={health.tone} fontSize="small" />
-                                    <Typography sx={{ fontSize: 18, fontWeight: 760 }}>{health.status}</Typography>
-                                    <InfoTooltip title="A simple guide based on diversification, concentration, and current return. It is not financial advice." ariaLabel="Portfolio health explanation" size={15} />
+                                    <Typography sx={{ fontSize: 18, fontWeight: 760 }}>Largest fund allocation</Typography>
+                                    <InfoTooltip title="The 30% and 45% reference points describe a single fund's share of current portfolio value. They do not measure diversification, underlying holdings, or fund overlap." ariaLabel="Fund allocation explanation" size={15} />
                                 </Stack>
                                 <Typography sx={{ color: 'text.secondary', fontSize: 13.5, lineHeight: 1.55 }}>
-                                    Diversification is <b>{health.diversification.toLowerCase()}</b>, concentration is <b>{health.concentration.toLowerCase()}</b>, and the return trend is <b>{health.trend.toLowerCase()}</b>.
+                                    {allocationSummary.largest ? `${formatFundName(allocationSummary.largest.scheme_name)} represents ${allocationSummary.largestPct.toFixed(1)}% of current portfolio value. ` : 'Fund allocation is unavailable. '}
+                                    This is a fund-allocation measure only; it does not establish diversification or underlying stock or sector exposure.
                                 </Typography>
                                 <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mt: 1.25 }}>
-                                    <Chip size="small" label={`${health.concentration} concentration`} sx={{ fontWeight: 650 }} />
-                                    <Chip size="small" label={`${health.diversification} diversification`} sx={{ fontWeight: 650 }} />
+                                    <Chip size="small" label={`${allocationSummary.concentration} fund allocation`} sx={{ fontWeight: 650 }} />
                                 </Box>
                             </Box>
                         </Box>
@@ -688,7 +704,7 @@ export default function MFTracker({ user, demo = false }) {
                             <Box sx={{ mb: 0.8 }}>
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', mb: 0.5 }}>
                                     <Typography sx={{ fontSize: 13, fontWeight: 800 }}>What matters to your portfolio</Typography>
-                                    {aiInsight?.context?.ruleBasedFallback ? <Chip size="small" color="warning" label="Rule-based fallback" /> : null}
+                                    {aiInsight?.context?.ruleBasedFallback ? <Chip size="small" variant="outlined" label="Portfolio Snapshot" /> : null}
                                 </Box>
                                 {aiInsight?.summary ? (
                                     <Typography sx={{ fontSize: { xs: 14.5, sm: 15.5 }, color: 'text.primary', lineHeight: 1.55, fontWeight: 620, mb: 1.1, maxWidth: 920 }}>{aiInsight.summary}</Typography>
@@ -724,7 +740,7 @@ export default function MFTracker({ user, demo = false }) {
                                 ) : null}
                                 </>
                             ) : (!aiLoading && !aiError ? (
-                                <Typography sx={{ fontSize: 13, color: 'text.secondary', mb: 0.8 }}>No additional portfolio-specific observation meets the available evidence threshold.</Typography>
+                                <Typography sx={{ fontSize: 13, color: 'text.secondary', mb: 0.8 }}>No high-confidence portfolio-specific insights were identified from currently available market developments.</Typography>
                             ) : null)}
                              {Array.isArray(aiInsight?.marketNews) && aiInsight.marketNews.length ? (
                                  <Box sx={{ mt: 1.25 }}>
@@ -749,13 +765,10 @@ export default function MFTracker({ user, demo = false }) {
                                                  <Typography sx={{ fontSize: 10.8, color: 'text.secondary', mt: 0.25 }}>
                                                      {article.category || 'Market'} · {article.eventLabel || 'Market news'} · source confidence {article.sourceConfidence || 'not assessed'}
                                                  </Typography>
-                                                 <Typography sx={{ fontSize: 10.8, color: 'text.secondary', mt: 0.25 }}>
-                                                     {article.relevanceLevel === 'indirect'
-                                                         ? `Indirect category context · portfolio-impact confidence ${article.portfolioImpactConfidence || 'low'}`
-                                                         : 'General financial news · portfolio impact not established'}
-                                                 </Typography>
-                                                 {article.selectionReason ? (
-                                                     <Typography sx={{ fontSize: 10.5, color: 'text.secondary', mt: 0.2 }}>Why selected: {article.selectionReason}</Typography>
+                                                 {article.relevanceLevel === 'indirect' ? (
+                                                     <Typography sx={{ fontSize: 10.8, color: 'text.secondary', mt: 0.25 }}>
+                                                         Indirect category context · portfolio-impact confidence {article.portfolioImpactConfidence || 'low'}
+                                                     </Typography>
                                                  ) : null}
                                                  {article.eventType === 'analyst-price-target' ? (
                                                      <Typography sx={{ fontSize: 10.8, color: 'text.secondary', mt: 0.25 }}>

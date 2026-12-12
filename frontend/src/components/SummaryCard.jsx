@@ -45,12 +45,16 @@ function MetricTile({ label, value, helper, tone = 'default', icon, help }) {
 }
 
 export default function SummaryCard({ id, totals, latestDate, month1Label, month2Label, month3Label }) {
-    const oneDayPct = totals.month1 ? (totals.prevDelta / totals.month1) * 100 : null;
+    const oneDayPct = Number.isFinite(totals.prevDeltaPct) ? totals.prevDeltaPct : null;
     const returnPct = totals.principal ? (totals.profit / totals.principal) * 100 : null;
     const positiveReturn = Number(totals.profit) >= 0;
-    const positiveDay = Number(totals.prevDelta) >= 0;
-    const trendIcon = positiveDay ? <TrendingUpIcon fontSize="small" /> : <TrendingDownIcon fontSize="small" />;
+    const hasPreviousNavMovement = totals.previousNavCount > 0;
+    const positiveDay = hasPreviousNavMovement && Number(totals.prevDelta) >= 0;
+    const trendIcon = hasPreviousNavMovement
+        ? positiveDay ? <TrendingUpIcon fontSize="small" /> : <TrendingDownIcon fontSize="small" />
+        : <CalendarTodayIcon fontSize="small" />;
     const estimatedTrendHelp = 'Your current units valued with older NAVs. This is an estimate, not your exact past portfolio value if you bought or sold units during the period.';
+    const navMovementHelp = 'Net movement versus each fund’s previous available NAV. The percentage is shown only when all funds have matching observation dates.';
 
     return (
         <Card id={id} component="section" aria-label="portfolio summary" sx={{ mb: 2.25, overflow: 'hidden', borderRadius: 3, border: 0, boxShadow: '0 22px 70px rgba(16,24,40,0.08)' }}>
@@ -94,17 +98,20 @@ export default function SummaryCard({ id, totals, latestDate, month1Label, month
                                 </Typography>
                             </Box>
                             <Box>
-                                <Typography sx={{ color: alpha('#ffffff', 0.68), fontSize: 12 }}>Latest gain/loss</Typography>
-                                <Typography sx={{ color: positiveDay ? '#9eeac6' : '#fecaca', fontSize: 18, fontWeight: 720 }}>
-                                    {formatCurrency(totals.prevDelta)} {oneDayPct !== null ? `(${formatPercent(oneDayPct)})` : ''}
+                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.45 }}>
+                                    <Typography sx={{ color: alpha('#ffffff', 0.68), fontSize: 12 }}>Aggregate NAV movement</Typography>
+                                    <InfoTooltip title={navMovementHelp} ariaLabel="NAV movement explanation" size={14} />
+                                </Box>
+                                <Typography sx={{ color: !hasPreviousNavMovement ? '#ffffff' : positiveDay ? '#9eeac6' : '#fecaca', fontSize: 18, fontWeight: 720 }}>
+                                    {hasPreviousNavMovement ? formatCurrency(totals.prevDelta) : '—'} {oneDayPct !== null ? `(${formatPercent(oneDayPct)})` : ''}
                                 </Typography>
                             </Box>
                         </Box>
                     </Box>
 
                     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: '1fr' }, gap: 1.25 }}>
-                        <MetricTile label="Overall return" help="How much your portfolio has gained or lost compared with the money you invested." value={returnPct !== null ? formatPercent(returnPct) : '-'} helper={formatCurrency(totals.profit)} tone={positiveReturn ? 'positive' : 'negative'} icon={positiveReturn ? <TrendingUpIcon fontSize="small" /> : <TrendingDownIcon fontSize="small" />} />
-                        <MetricTile label="Latest change" help="How much the portfolio changed compared with the previous available NAV date." value={oneDayPct !== null ? formatPercent(oneDayPct) : '-'} helper={formatCurrency(totals.prevDelta)} tone={positiveDay ? 'positive' : 'negative'} icon={trendIcon} />
+                        <MetricTile label="Gain/loss vs. principal" help="Cumulative change compared with recorded principal. The holding period is unknown; this is not annualized." value={returnPct !== null ? formatPercent(returnPct) : '-'} helper={formatCurrency(totals.profit)} tone={positiveReturn ? 'positive' : 'negative'} icon={positiveReturn ? <TrendingUpIcon fontSize="small" /> : <TrendingDownIcon fontSize="small" />} />
+                        <MetricTile label="Previous NAV change" help={navMovementHelp} value={oneDayPct !== null ? formatPercent(oneDayPct) : '-'} helper={hasPreviousNavMovement ? formatCurrency(totals.prevDelta) : 'Unavailable'} tone={!hasPreviousNavMovement ? 'default' : positiveDay ? 'positive' : 'negative'} icon={trendIcon} />
                     </Box>
                 </Box>
 

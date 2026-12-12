@@ -8,14 +8,14 @@ const {
   isGroqConfigured,
 } = require('../services/llmService');
 const { buildEnrichedPortfolioContext } = require('../services/portfolioContextService');
-const { SOURCE_PROVIDERS } = require('../services/marketNewsService');
+const { SOURCE_PROVIDERS, isMacroMarketArticle } = require('../services/marketNewsService');
 
 const insightCache = new Map();
 const MAX_CACHE_ENTRIES = 50;
 const MAX_SCHEMES = 50;
 const MAX_STRING_LENGTH = 180;
 const MAX_AMOUNT = 1_000_000_000_000;
-const CARD_TYPES = new Set(['performance', 'concentration', 'risk', 'marketNews', 'action', 'watchpoint']);
+const CARD_TYPES = new Set(['performance', 'concentration', 'risk', 'marketNews', 'macro', 'action', 'watchpoint']);
 const SEVERITIES = new Set(['positive', 'neutral', 'caution']);
 const MAX_CARD_TEXT = 800;
 const BENCHMARK_UNAVAILABLE_MESSAGE = 'Benchmark comparison is currently unavailable.';
@@ -173,6 +173,163 @@ function getTrustedSourceUrl(value) {
   }
 }
 
+function getMacroTheme(article) {
+  const topics = article?.relevantTopics || [];
+  const text = `${article?.title || ''} ${article?.summary || ''}`;
+  if (topics.includes('SEBI and fund regulation')) {
+    return {
+      key: 'regulation-policy',
+      label: 'Regulation and policy',
+      summary: 'A regulatory update concerns financial-sector rules or regulatory action.',
+      whyItMatters: 'Regulatory changes can affect market rules and mutual-fund operations.',
+      potentialRelevance: 'Financial-sector policy may be relevant to mutual-fund operations and market conditions.',
+      recommendedReview: 'Review official regulator communications for changes that apply to mutual-fund schemes.',
+    };
+  }
+  if (['RBI monetary policy', 'Interest rates', 'Liquidity conditions', 'Debt markets']
+    .some((topic) => topics.includes(topic))) {
+    return {
+      key: 'rates-liquidity-debt',
+      label: 'Rates, liquidity and debt markets',
+      summary: 'A monetary-policy development concerns interest rates, liquidity or debt-market conditions.',
+      whyItMatters: 'Policy rates and liquidity can influence debt-market conditions.',
+      potentialRelevance: 'Rate and liquidity changes can affect debt-oriented funds and other rate-sensitive asset classes.',
+      recommendedReview: 'Monitor upcoming RBI communication and review debt-category allocation when verified classifications are available.',
+    };
+  }
+  if (topics.includes('Inflation')) {
+    return {
+      key: 'inflation',
+      label: 'Inflation and rate expectations',
+      summary: 'Inflation data can shape expectations for interest rates and economic conditions.',
+      whyItMatters: 'Inflation trends can influence interest-rate expectations and costs across the economy.',
+      potentialRelevance: 'Inflation may affect broad market and policy conditions.',
+      recommendedReview: 'Monitor subsequent inflation and policy data before assessing portfolio relevance.',
+    };
+  }
+  if (['Mutual fund flows', 'FII/FPI flows', 'DII flows'].some((topic) => topics.includes(topic))) {
+    return {
+      key: 'fund-flows',
+      label: 'Fund-flow trends',
+      summary: 'Market data points to aggregate mutual-fund or institutional flow trends.',
+      whyItMatters: 'Aggregate flows can influence broad market liquidity.',
+      potentialRelevance: 'Fund-flow trends may affect market conditions relevant to investors generally.',
+      recommendedReview: 'Monitor subsequent flow and liquidity updates.',
+    };
+  }
+  if (topics.includes('Equity markets')) {
+    return {
+      key: 'equity-market',
+      label: 'Broad equity-market movement',
+      summary: 'The market development describes broad index or market-wide movement.',
+      whyItMatters: 'Broad equity-market conditions may affect equity-oriented funds generally.',
+      potentialRelevance: 'Market-wide movement may be relevant to equity-oriented assets.',
+      recommendedReview: 'Review broad-market conditions alongside portfolio valuation dates; these are different measures, not a return comparison.',
+    };
+  }
+  if (topics.includes('GDP and economic growth')) {
+    return {
+      key: 'economic-growth',
+      label: 'Economic growth',
+      summary: 'The economic update concerns GDP or broader growth conditions.',
+      whyItMatters: 'Growth data can influence broad market and policy expectations.',
+      potentialRelevance: 'Growth conditions can affect markets generally.',
+      recommendedReview: 'Review later growth releases alongside updated portfolio valuations.',
+    };
+  }
+  if (/\b(inflation|CPI|consumer price)\b/i.test(text)) {
+    return null;
+  }
+  return null;
+}
+
+function buildMacroObservationCard(articles, theme) {
+  const supportingArticles = [...articles]
+    .filter((article) => getTrustedSourceUrl(article?.sourceUrl) && isMacroMarketArticle(article))
+    .sort((left, right) => (
+      Number(right.rankingScore || 0) - Number(left.rankingScore || 0)
+      || new Date(right.publishedAt) - new Date(left.publishedAt)
+    ))
+    .slice(0, 3);
+  if (!supportingArticles.length || !theme) return null;
+  const strongestArticle = supportingArticles[0];
+  const sourceConfidence = supportingArticles.some((article) => article.sourceConfidence === 'high')
+    ? 'high'
+    : strongestArticle.sourceConfidence || 'medium';
+  const evidence = supportingArticles.map((article) => ({
+    id: article.id,
+    title: cleanString(article.title, 240) || 'Market development',
+    sourceName: cleanString(article.sourceName, 100) || 'News source',
+    sourceUrl: getTrustedSourceUrl(article.sourceUrl),
+    publishedAt: article.publishedAt || null,
+    topic: theme.label,
+    sourceConfidence: ['high', 'medium', 'low'].includes(article.sourceConfidence)
+      ? article.sourceConfidence
+      : 'not-assessed',
+    sources: (Array.isArray(article.sources) ? article.sources : [])
+      .slice(0, 3)
+      .map((source) => ({
+        sourceName: cleanString(source.sourceName, 100) || 'News source',
+        sourceUrl: getTrustedSourceUrl(source.sourceUrl),
+        publishedAt: source.publishedAt || null,
+      }))
+      .filter((source) => source.sourceUrl),
+  }));
+  const whatHappened = theme.summary;
+  const limitation = 'Verified holdings and category-level exposures are unavailable, so portfolio-specific impact cannot currently be confirmed. This is general context, not a return forecast.';
+  const message = [
+    whatHappened,
+    theme.whyItMatters,
+    `Potential relevance: ${theme.potentialRelevance}`,
+    theme.recommendedReview,
+  ].join(' ');
+  return {
+    type: 'macro',
+    theme: theme.key,
+    title: theme.label,
+    severity: 'neutral',
+    message,
+    whatHappened,
+    whyItMatters: theme.whyItMatters,
+    portfolioImpact: theme.potentialRelevance,
+    recommendedReview: theme.recommendedReview,
+    relatedSchemes: [],
+    sourceIds: evidence.map((item) => item.id),
+    evidence,
+    evidenceSummary: theme.summary,
+    limitations: [limitation],
+    relevanceLevel: 'general',
+    relevanceReason: 'General macro context; no direct portfolio exposure is asserted.',
+    sourceConfidence,
+    sourceConfidenceReason: 'The source is an established publisher or regulator; article claims have not been independently fact-checked.',
+    portfolioImpactConfidence: 'low',
+    portfolioImpactConfidenceReason: 'This is a qualitative assessment of a broad market signal.',
+  };
+}
+
+function buildMacroObservationCards(enrichedContext, limit = 3) {
+  if (!Number.isInteger(limit) || limit <= 0) return [];
+  const currentValue = Number(enrichedContext?.facts?.totals?.currentValue);
+  if (!Number.isFinite(currentValue) || currentValue <= 0) return [];
+  const themes = new Map();
+  const articles = [...(enrichedContext?.marketNews?.articles || [])]
+    .filter(isMacroMarketArticle)
+    .sort((left, right) => (
+      Number(right.rankingScore || 0) - Number(left.rankingScore || 0)
+      || new Date(right.publishedAt) - new Date(left.publishedAt)
+    ));
+  for (const article of articles) {
+    const theme = getMacroTheme(article);
+    if (!theme) continue;
+    if (!themes.has(theme.key)) themes.set(theme.key, { theme, articles: [] });
+    themes.get(theme.key).articles.push(article);
+  }
+  return [...themes.values()]
+    .map(({ theme, articles: themeArticles }) => buildMacroObservationCard(themeArticles, theme))
+    .filter(Boolean)
+    .slice(0, limit);
+}
+
 function deriveMarketMood(indices) {
   const changes = (indices || [])
     .map((item) => item.changePct)
@@ -285,6 +442,9 @@ function containsUnsupportedPeriodReturnClaim(value) {
 }
 
 function filterUnsupportedFinancialCards(rawInsight, enrichedContext) {
+  // Root cause: the earlier prompt excluded news and this filter discarded every news card,
+  // so validated macro developments could never become portfolio observations. The macro path
+  // now requires a trusted citation, portfolio context, and conditional exposure language.
   const citedInsight = filterUncitedMarketCards(rawInsight, enrichedContext);
   if (!Array.isArray(citedInsight?.cards)) return citedInsight;
   const facts = enrichedContext?.facts || {};
@@ -298,11 +458,27 @@ function filterUnsupportedFinancialCards(rawInsight, enrichedContext) {
   ].every((value) => value !== null && value !== undefined && Number.isFinite(Number(value)));
   const hasHistoricalRiskData = enrichedContext?.dataAvailability?.historicalVolatility === true
     || enrichedContext?.dataAvailability?.drawdown === true;
+  const macroArticleIds = new Set((enrichedContext?.marketNews?.articles || [])
+    .filter((article) => isMacroMarketArticle(article) && getTrustedSourceUrl(article.sourceUrl))
+    .map((article) => String(article.id)));
   return {
     ...citedInsight,
     cards: citedInsight.cards.filter((card) => {
       const text = cardText(card);
       if (card?.type === 'marketNews') return false;
+      if (card?.type === 'macro') {
+        const hasPortfolioContext = Number.isFinite(Number(facts.totals?.currentValue))
+          && Number(facts.totals.currentValue) > 0;
+        const citedMacroArticle = (Array.isArray(card.sourceIds) ? card.sourceIds : [])
+          .some((id) => macroArticleIds.has(String(id)));
+        if (!hasPortfolioContext || !citedMacroArticle) return false;
+        if (containsUnsupportedBenchmarkClaim(text)
+          || containsUnsupportedStockExposureClaim(text)
+          || containsUnsupportedTargetReturnClaim(text)
+          || containsUnsupportedPeriodReturnClaim(text)
+          || /\b(buy|sell|switch|redeem|invest in|guaranteed return)\b/i.test(text)) return false;
+        return true;
+      }
       if (!['performance', 'concentration'].includes(card?.type)) return false;
       if (card?.type !== 'marketNews') {
         if (containsUnsupportedBenchmarkClaim(text) || containsUnsupportedStockExposureClaim(text)) return false;
@@ -358,33 +534,14 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
   }
 
   const filteredPayload = filterUnsupportedFinancialCards(rawPayload, enrichedContext);
-  let summary = typeof filteredPayload.summary === 'string'
+  const modelSummary = typeof filteredPayload.summary === 'string'
     ? filteredPayload.summary.trim()
     : '';
-  if (containsUnsupportedBenchmarkClaim(summary)) {
-    summary = BENCHMARK_UNAVAILABLE_MESSAGE;
-  } else if (containsUnsupportedStockExposureClaim(summary)) {
-    summary = 'No verified company-level fund holdings are available to establish stock-specific portfolio exposure.';
-  } else if (containsUnsupportedPeriodReturnClaim(summary)) {
-    summary = 'Portfolio return periods cannot be established because historical portfolio valuations are unavailable.';
-  } else if (containsUnsupportedConcentrationClaim(summary)) {
-    summary = 'Underlying stock, sector, and fund-overlap concentration cannot be assessed from the available data.';
-  } else if (/\b(historical volatility|volatility|drawdown)\b/i.test(summary)
-    && enrichedContext?.dataAvailability?.historicalVolatility !== true
-    && enrichedContext?.dataAvailability?.drawdown !== true) {
-    summary = 'Historical volatility and drawdown cannot be assessed without a sufficient portfolio return series.';
-  } else if (Number(enrichedContext?.facts?.totals?.oneDayChange) < 0
-    && /\b(one[- ]day|daily|today)\b/i.test(summary)
-    && /\b(risk|warning|elevated)\b/i.test(summary)) {
-    summary = 'A single daily decline is a daily movement only; it does not establish historical risk.';
-  } else if (/\b(analyst target|price target|implied upside|upside)\b/i.test(summary)
-    && /\b(opportunity|expected portfolio return|portfolio return|guaranteed)\b/i.test(summary)) {
-    summary = 'Analyst targets and implied upside are estimates, not realized or expected portfolio returns.';
-  }
-  if (summary.length > 500) {
+  if (modelSummary.length > 500) {
     throw Object.assign(new Error('AI response exceeded the allowed field length.'), { status: 502 });
   }
-  const cardsRaw = Array.isArray(filteredPayload.cards) ? filteredPayload.cards.slice(0, 5) : [];
+  const summary = buildVerifiedPortfolioSummary(enrichedContext?.facts);
+  const cardsRaw = Array.isArray(filteredPayload.cards) ? filteredPayload.cards.slice(0, 3) : [];
   if (cardsRaw.length > 5) {
     throw Object.assign(new Error('AI response exceeded the five-card limit.'), { status: 502 });
   }
@@ -413,7 +570,7 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
       throw Object.assign(new Error('AI response exceeded the allowed field length.'), { status: 502 });
     }
     const type = card.type;
-    if (!['performance', 'concentration'].includes(type)) return null;
+    if (!['performance', 'concentration', 'macro'].includes(type)) return null;
     const severity = card.severity;
     const relatedSchemeCandidates = Array.isArray(card?.relatedSchemes)
       ? card.relatedSchemes.map(Number)
@@ -437,12 +594,13 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
       relatedSchemes = relatedSchemeCandidates.filter((code) => computedSchemeCodes.has(code));
     }
 
-    const sourceIds = type === 'marketNews' && Array.isArray(card.sourceIds)
+    const sourceIds = ['marketNews', 'macro'].includes(type) && Array.isArray(card.sourceIds)
       ? card.sourceIds.map(String)
         .filter((id, index, ids) => ids.indexOf(id) === index)
         .filter((id) => (
           trustedArticles.has(id)
           && getTrustedSourceUrl(trustedArticles.get(id).sourceUrl)
+          && (type !== 'macro' || isMacroMarketArticle(trustedArticles.get(id)))
         ))
         .slice(0, 1)
       : [];
@@ -460,7 +618,7 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
           ? article.sourceConfidence
           : 'medium',
         sourceConfidenceReason: cleanString(article.sourceConfidenceReason, 240)
-          || 'Publisher attribution validated; report contents are not independently fact-checked.',
+          || 'The publisher is established; article claims have not been independently fact-checked.',
         articleFreshness: ['fresh', 'recent', 'older'].includes(article.articleFreshness)
           ? article.articleFreshness
           : 'unknown',
@@ -478,6 +636,11 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
       };
     }).filter((item) => item.sourceUrl);
     const article = sourceIds.length ? trustedArticles.get(sourceIds[0]) : null;
+    if (type === 'macro') {
+      const requestedTheme = getMacroTheme(article)?.key;
+      return buildMacroObservationCards(enrichedContext, 3)
+        .find((macroCard) => macroCard.theme === requestedTheme) || null;
+    }
     const relevanceLevel = type === 'marketNews'
       ? 'general'
       : ['performance', 'concentration'].includes(type) ? 'direct' : 'general';
@@ -571,13 +734,13 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
       : 'not-applicable';
     const sourceConfidenceReason = evidence.length
       ? (article?.sourceConfidenceReason
-        || 'The article is attributed to a validated publisher feed; the report is not independently fact-checked.')
+        || 'The source is an established publisher or regulator; article claims have not been independently fact-checked.')
       : 'No news source is used for this portfolio calculation.';
     const portfolioImpactConfidence = evidence.length
       ? 'low'
       : ['performance', 'concentration'].includes(type) ? 'high' : 'low';
     const portfolioImpactConfidenceReason = evidence.length
-      ? 'No verified company-level fund holdings are available to establish direct portfolio impact.'
+      ? 'This is a broad market observation, not a measured portfolio response.'
       : ['performance', 'concentration'].includes(type)
         ? 'Calculated from the submitted portfolio values; no underlying stock exposure is inferred.'
         : 'A portfolio-specific effect is not established by the available data.';
@@ -599,9 +762,23 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
       sourceConfidenceReason,
       portfolioImpactConfidence,
       portfolioImpactConfidenceReason,
+      evidenceSummary: evidence.length
+        ? `The cited article describes ${evidence[0].eventLabel.toLowerCase()}.`
+        : 'This observation uses portfolio value and recorded principal; it does not infer underlying security exposure.',
+      limitations: evidence.length
+        ? ['The cited report is not independently fact-checked.', 'No verified company-level holdings establish direct portfolio exposure.']
+        : ['No historical valuation series or underlying stock/sector holdings are available.'],
     };
-  }).filter((card) => card.message)
+  }).filter((card) => card && card.message)
     .filter((card, index, allCards) => !allCards.slice(0, index).some((previous) => cardsAreDuplicates(previous, card)));
+  const existingMacroThemes = new Set(cards
+    .filter((card) => card.type === 'macro')
+    .map((card) => card.theme));
+  for (const macroCard of buildMacroObservationCards(enrichedContext, 3 - cards.length)) {
+    if (cards.length >= 3 || existingMacroThemes.has(macroCard.theme)) continue;
+    cards.push(macroCard);
+    existingMacroThemes.add(macroCard.theme);
+  }
 
   if (!summary) {
     const error = new Error('AI response did not include a summary.');
@@ -628,12 +805,12 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
           ? article.sourceConfidence
           : 'medium',
         sourceConfidenceReason: cleanString(article.sourceConfidenceReason, 240)
-          || 'Publisher attribution validated; report contents are not independently fact-checked.',
+          || 'The source is an established publisher or regulator; article claims have not been independently fact-checked.',
         portfolioImpactConfidence: ['high', 'medium', 'low'].includes(article.portfolioImpactConfidence)
           ? article.portfolioImpactConfidence
           : 'low',
         portfolioImpactConfidenceReason: cleanString(article.portfolioImpactConfidenceReason, 240)
-          || 'No verified company-level fund holdings are available to establish direct portfolio impact.',
+          || 'This is a broad market observation, not a measured portfolio response.',
         articleFreshness: cleanString(article.articleFreshness, 20) || 'unknown',
         relevanceLevel: ['direct', 'indirect', 'general'].includes(article.relevanceLevel)
           ? article.relevanceLevel
@@ -872,7 +1049,7 @@ function buildPortfolioFallback(enrichedContext) {
 
   if (!cards.length) return null;
   return {
-    summary: 'AI insight cards were unavailable, so this neutral snapshot uses calculated portfolio values only.',
+    summary: 'No high-confidence portfolio-specific insights were identified from currently available market developments.',
     marketOverview: {
       headline: 'Portfolio data review',
       asOf: enrichedContext?.marketContext?.fetchedAt || null,
@@ -884,7 +1061,7 @@ function buildPortfolioFallback(enrichedContext) {
       newsAsOf: enrichedContext?.marketNews?.fetchedAt || null,
       staleData: false,
       limitations: [
-        'Rule-based fallback used because the AI response did not include cards.',
+        'Portfolio snapshot shown because no high-confidence AI insight met the available evidence threshold.',
         ...(enrichedContext?.contextNotes || []),
       ].slice(0, 10),
     },
@@ -893,9 +1070,38 @@ function buildPortfolioFallback(enrichedContext) {
 
 function buildNoInsightFallback() {
   return {
-    summary: 'No portfolio-specific insight can be established from the available verified data.',
+    summary: 'No high-confidence portfolio-specific insights were identified from currently available market developments.',
     cards: [],
   };
+}
+
+function buildVerifiedPortfolioSummary(facts = {}) {
+  const totals = facts.totals || {};
+  const isFiniteValue = (value) => (
+    value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))
+  );
+  const parts = [];
+
+  if (isFiniteValue(totals.currentValue)) {
+    const valuationDate = cleanString(facts.asOfDate, 24);
+    const asOf = valuationDate ? ` as of ${valuationDate}` : '';
+    if (isFiniteValue(totals.investedAmount) && isFiniteValue(totals.totalProfitLoss)) {
+      parts.push(`Portfolio value is ${formatRupees(totals.currentValue)}${asOf}, against recorded principal of ${formatRupees(totals.investedAmount)}; the calculated difference is ${formatRupees(totals.totalProfitLoss)} and is not annualized.`);
+    } else {
+      parts.push(`Portfolio value is ${formatRupees(totals.currentValue)}${asOf}.`);
+    }
+  } else {
+    parts.push('A current portfolio valuation is unavailable.');
+  }
+
+  const largestAllocationPct = isFiniteValue(facts.concentration?.largestAllocationPct)
+    ? Number(facts.concentration.largestAllocationPct)
+    : null;
+  if (largestAllocationPct !== null && largestAllocationPct >= 0) {
+    parts.push(`The largest fund represents ${largestAllocationPct.toFixed(1)}% of current value; this is fund allocation, not underlying stock concentration.`);
+  }
+
+  return parts.join(' ');
 }
 
 router.post('/', async (req, res) => {
@@ -958,7 +1164,7 @@ router.post('/', async (req, res) => {
     );
     if (ruleBasedFallback) {
       parsedInsight.dataQuality.limitations = [
-        'Rule-based fallback used because the AI response had no usable summary or insight cards.',
+        'Portfolio snapshot shown because no high-confidence AI insight met the available evidence threshold.',
         ...parsedInsight.dataQuality.limitations,
       ].slice(0, 10);
     }
@@ -1009,6 +1215,8 @@ router.post('/', async (req, res) => {
 
 router.normalizeInsightPayload = normalizeInsightPayload;
 router.buildPortfolioFallback = buildPortfolioFallback;
+router.buildMacroObservationCards = buildMacroObservationCards;
+router.filterUnsupportedFinancialCards = filterUnsupportedFinancialCards;
 router.parseModelJson = parseModelJson;
 router.filterUncitedMarketCards = filterUncitedMarketCards;
 router.filterUnsupportedFinancialCards = filterUnsupportedFinancialCards;

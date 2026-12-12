@@ -24,14 +24,14 @@ The reported zero-validation counts were caused by the shared seven-day publicat
 ## Freshness
 
 - Articles up to 24 hours receive the highest freshness weight.
-- Articles up to seven days are eligible; classified-topic relevance is the primary ranking dimension, followed by source credibility, freshness, event significance, title quality, and a small authority preference for official regulatory policy content.
+- Articles up to seven days are eligible; classified-topic relevance is the primary ranking dimension, followed by source credibility, freshness, event significance, and title quality. Publisher diversity only breaks near-tied relevance/quality selections.
 - Older items are excluded.
 - RSS publication time and fetch time are separate fields.
 - News is delay-prone and must not be described as real-time.
-- Public RSS access is not an open redistribution license. The UI displays attributed headlines with links; RSS summaries are not sent to the LLM or shown in the UI. Review publisher terms before public or commercial distribution.
-- Exact and near-duplicate headlines are grouped before ranking. A configurable per-publisher cap defaults to two visible-feed articles (`MARKET_NEWS_PER_SOURCE_LIMIT`).
+- Public RSS access is not an open redistribution license. The UI displays attributed headlines with links; RSS summaries are not sent to the LLM or shown in the UI. Only sanitized, validated high-confidence macro headlines may enter model context. Review publisher terms before public or commercial distribution.
+- Exact and near-duplicate headlines are grouped before ranking. Publisher diversity is a soft tie-breaker among articles with equal relevance and near-equal quality; there is no per-publisher quota.
 - Deterministic internal relevance/quality ranking and a concise `selectionReason` explain why each displayed article was selected. Numeric ranking scores are not exposed to users.
-- Ranking weights are priority heuristics, not probabilities: topic relevance contributes 45; official/publisher attribution 25/18; freshness 25 (≤24h), 15 (≤72h), or 5 (≤7d); event significance 20/12/5 (high/medium/low); official regulatory policy coverage adds 10; title quality and general market relevance are small tie-breakers. Direct exposure remains zero without verified holdings.
+- Ranking values are priority heuristics, not probabilities: RBI, SEBI, liquidity, inflation, rates, debt, mutual-fund/SIP flows and growth topics score ahead of broad equity coverage; listicles, top-N rankings, dividends, buybacks, IPOs, stock tips, analyst roundups, and celebrity-investor opinions are strongly de-prioritized. Freshness, source type/confidence, event significance and title quality order articles within the same relevance tier. These values are not exposed to users.
 - Scheme categories inferred from fund names are not verified exposure; with the current data, market news is general context, not a direct portfolio link.
 - Source confidence describes attribution to a validated feed/domain. It does not independently fact-check an article. Portfolio-impact confidence remains low without verified fund holdings.
 - Articles are classified as analyst targets, company guidance, forecasts, reported results, historical performance, or market movement. Analyst targets and implied upside are estimates, not realized or expected portfolio returns.
@@ -46,7 +46,6 @@ Optional:
 
 - `MARKET_NEWS_REFRESH_MS` - cache lifetime in milliseconds; default 2700000
 - `MARKET_NEWS_REQUEST_TIMEOUT_MS` - provider timeout; default 5000
-- `MARKET_NEWS_PER_SOURCE_LIMIT` - maximum selected articles per publisher; default 2
 - `MARKET_NEWS_DUPLICATE_SIMILARITY_THRESHOLD` - near-duplicate title threshold; default 0.86
 - `MARKET_NEWS_STALE_AFTER_HOURS` - news cache staleness threshold; default 6
 - `MARKET_NEWS_DISABLE_MINT` - disable the personal/non-commercial Mint RSS feed; default false

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {
   buildEnrichedPortfolioContext,
   clearMarketContextCache,
+  derivePortfolioFacts,
   deriveNewsRelevance,
   fetchMarketContext,
   marketObservationFreshness,
@@ -39,6 +40,23 @@ function portfolioFixture(latestDate = '11-12-2026') {
     ],
   };
 }
+
+test('portfolio NAV percentages are retained only when supplied from comparable observations', () => {
+  const portfolioDetails = portfolioFixture();
+  portfolioDetails.portfolio.oneDayChangePct = 0.5;
+  portfolioDetails.schemes[0].oneDayChange = 5;
+  portfolioDetails.schemes[0].oneDayChangePct = 2;
+
+  const comparableFacts = derivePortfolioFacts(portfolioDetails);
+  assert.equal(comparableFacts.totals.oneDayChangePct, 0.5);
+  assert.equal(comparableFacts.largestHoldings[0].oneDayChangePct, 2);
+
+  delete portfolioDetails.portfolio.oneDayChangePct;
+  delete portfolioDetails.schemes[0].oneDayChangePct;
+  const unavailableFacts = derivePortfolioFacts(portfolioDetails);
+  assert.equal(unavailableFacts.totals.oneDayChangePct, null);
+  assert.equal(unavailableFacts.largestHoldings[0].oneDayChangePct, null);
+});
 
 test('name-inferred fund categories do not establish portfolio exposure to news', () => {
   const facts = {

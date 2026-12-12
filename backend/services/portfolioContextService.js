@@ -47,15 +47,19 @@ function derivePortfolioFacts(portfolioDetails) {
   const currentValue = Number(portfolio.currentValue || 0);
   const investedAmount = Number(portfolio.investedAmount || 0);
   const totalProfitLoss = Number(portfolio.totalProfitLoss || 0);
-  const oneDayChange = Number(portfolio.oneDayChange || 0);
+  const oneDayChange = isFiniteNumber(portfolio.oneDayChange)
+    ? Number(portfolio.oneDayChange)
+    : null;
   const totalReturnPct = investedAmount ? (totalProfitLoss / investedAmount) * 100 : null;
-  const oneDayChangePct = currentValue ? (oneDayChange / currentValue) * 100 : null;
+  const oneDayChangePct = isFiniteNumber(portfolio.oneDayChangePct)
+    ? Number(portfolio.oneDayChangePct)
+    : null;
 
   const normalizedSchemes = schemes.map((scheme) => {
     const marketValue = Number(scheme.marketValue || 0);
     const principal = Number(scheme.principal || 0);
     const profit = Number(scheme.profit || 0);
-    const oneDay = Number(scheme.oneDayChange || 0);
+    const oneDay = isFiniteNumber(scheme.oneDayChange) ? Number(scheme.oneDayChange) : null;
     const allocationPct = currentValue ? (marketValue / currentValue) * 100 : 0;
     return {
       scheme_code: Number(scheme.scheme_code),
@@ -66,7 +70,9 @@ function derivePortfolioFacts(portfolioDetails) {
       profit: round(profit),
       profitPct: principal ? round((profit / principal) * 100) : null,
       oneDayChange: round(oneDay),
-      oneDayChangePct: marketValue ? round((oneDay / marketValue) * 100) : null,
+      oneDayChangePct: isFiniteNumber(scheme.oneDayChangePct)
+        ? round(scheme.oneDayChangePct)
+        : null,
       allocationPct: round(allocationPct),
     };
   }).sort((a, b) => Number(b.marketValue || 0) - Number(a.marketValue || 0));
@@ -533,10 +539,16 @@ async function buildEnrichedPortfolioContext(portfolioDetails, {
     marketNews = { ...marketNews, error: 'Market news unavailable' };
   }
 
-  const mappedNews = marketNews.articles.map((article) => ({
-    ...article,
-    ...deriveNewsRelevance(article, facts),
-  })).sort((a, b) => (
+  const mappedNews = marketNews.articles.map((article) => {
+    const relevance = deriveNewsRelevance(article, facts);
+    return {
+      ...article,
+      ...relevance,
+      rankingScore: Number.isFinite(Number(article.rankingScore))
+        ? Number(article.rankingScore)
+        : relevance.rankingScore,
+    };
+  }).sort((a, b) => (
     Number(b.rankingScore || 0) - Number(a.rankingScore || 0)
     || new Date(b.publishedAt) - new Date(a.publishedAt)
   ));

@@ -63,6 +63,25 @@ function insightCard(type, message, extra = {}) {
   };
 }
 
+function rbiMacroArticle(overrides = {}) {
+  return {
+    id: 'rbi-policy',
+    title: 'RBI changes repo rate in latest monetary policy decision',
+    sourceName: 'Reserve Bank of India',
+    sourceUrl: 'https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=64030',
+    publishedAt: now.toISOString(),
+    eventType: 'policy-or-economic-data',
+    eventLabel: 'Policy or economic data',
+    relevantTopics: ['RBI monetary policy', 'Interest rates'],
+    sourceConfidence: 'high',
+    sourceConfidenceReason: 'Official regulator feed attribution and host were validated; contents are not independently fact-checked.',
+    sourceReliability: 'official',
+    verificationStatus: 'official-source',
+    articleFreshness: 'fresh',
+    ...overrides,
+  };
+}
+
 test('outperformance is removed without comparable matched-period benchmark returns', () => {
   const context = baseContext();
   const normalized = portfolioInsightRoute.normalizeInsightPayload({
@@ -70,7 +89,8 @@ test('outperformance is removed without comparable matched-period benchmark retu
     cards: [insightCard('performance', 'Current value is ₹1,000 against ₹900 recorded principal.')],
   }, new Set([schemeCode]), context);
 
-  assert.equal(normalized.summary, benchmarkUnavailable);
+  assert.match(normalized.summary, /Portfolio value is/);
+  assert.doesNotMatch(normalized.summary, /outperformed/i);
   assert.equal(normalized.benchmarkComparison.available, false);
   assert.equal(normalized.benchmarkComparison.message, benchmarkUnavailable);
   assert.doesNotMatch(JSON.stringify(normalized), /outperformed/i);
@@ -144,6 +164,129 @@ test('generic news review actions and unsupported action cards are filtered out'
 
   assert.deepEqual(filtered.cards.map((card) => card.type), ['performance']);
   assert.doesNotMatch(JSON.stringify(filtered.cards), /publisher report|Review the source|Review the news/i);
+});
+
+test('duplicate normalized review actions are discarded without crashing normalization', () => {
+  const normalized = portfolioInsightRoute.normalizeInsightPayload({
+    summary: 'A calculated portfolio snapshot.',
+    cards: [
+      insightCard('performance', 'First calculation.'),
+      insightCard('performance', 'Second calculation.'),
+    ],
+  }, new Set([schemeCode]), baseContext());
+
+  assert.equal(normalized.cards.length, 1);
+  assert.equal(normalized.cards[0].type, 'performance');
+});
+
+test('high-confidence macro evidence produces a conditional insight with independent confidence and limitations', () => {
+  const article = rbiMacroArticle();
+  const context = baseContext({
+    facts: {
+      ...derivePortfolioFacts(portfolio),
+      totals: { ...derivePortfolioFacts(portfolio).totals, currentValue: 1_000 },
+    },
+    marketNews: { articles: [article] },
+  });
+  const normalized = portfolioInsightRoute.normalizeInsightPayload({
+    summary: 'A policy development may affect broad debt-market conditions.',
+    cards: [insightCard('macro', 'A rate development may affect debt-oriented funds.', {
+      sourceIds: [article.id],
+      relatedSchemes: [schemeCode],
+    })],
+  }, new Set([schemeCode]), context);
+  const card = normalized.cards.find((item) => item.type === 'macro');
+
+  assert.ok(card);
+  assert.equal(card.sourceConfidence, 'high');
+  assert.equal(card.portfolioImpactConfidence, 'low');
+  assert.deepEqual(card.relatedSchemes, []);
+  assert.match(card.recommendedReview, /RBI communication/i);
+  assert.match(card.evidenceSummary, /monetary-policy development concerns interest rates, liquidity or debt-market conditions/i);
+  assert.match(card.sourceConfidenceReason, /have not been independently fact-checked/i);
+  assert.ok(card.limitations.length >= 1);
+  assert.match(card.limitations[0], /verified holdings and category-level exposures.*unavailable/i);
+});
+
+test('overlapping macro stories merge into one card with strongest evidence and retained limitations', () => {
+  const context = baseContext({
+    marketNews: {
+      articles: [
+        rbiMacroArticle({ id: 'rate-older', rankingScore: 100, publishedAt: '2026-12-11T10:00:00.000Z' }),
+        rbiMacroArticle({ id: 'rate-strongest', rankingScore: 200 }),
+        rbiMacroArticle({
+          id: 'sebi-regulation',
+          title: 'SEBI issues new mutual fund disclosure rules',
+          sourceName: 'Moneycontrol',
+          sourceUrl: 'https://www.moneycontrol.com/news/business/mutual-fund-disclosure-rules-article.html',
+          sourceReliability: 'publisher',
+          verificationStatus: 'publisher-feed',
+          relevantTopics: ['SEBI and fund regulation'],
+          eventType: 'policy-or-economic-data',
+          rankingScore: 150,
+        }),
+        rbiMacroArticle({
+          id: 'broad-equity',
+          title: 'Nifty and Sensex declined as broad equity markets weakened',
+          relevantTopics: ['Equity markets'],
+          eventType: 'market-movement',
+          rankingScore: 140,
+        }),
+      ],
+    },
+  });
+  const cards = portfolioInsightRoute.buildMacroObservationCards(context, 3);
+  const rateCard = cards.find((card) => card.theme === 'rates-liquidity-debt');
+
+  assert.equal(cards.length, 3);
+  assert.ok(rateCard);
+  assert.deepEqual(rateCard.sourceIds, ['rate-strongest', 'rate-older']);
+  assert.deepEqual(rateCard.evidence.map((item) => item.id), rateCard.sourceIds);
+  assert.equal(rateCard.sourceConfidence, 'high');
+  assert.equal(rateCard.portfolioImpactConfidence, 'low');
+  assert.equal(rateCard.limitations.length, 1);
+  assert.match(rateCard.recommendedReview, /Monitor upcoming RBI communication/i);
+});
+
+test('macro cards reject unsupported stock or fund ownership and investment advice', () => {
+  const article = rbiMacroArticle();
+  const context = baseContext({
+    marketNews: { articles: [article] },
+  });
+  const rejectedClaims = [
+    'Your fund holds company X and will benefit from this policy change.',
+    'Buy the fund because returns are guaranteed.',
+  ];
+
+  for (const claim of rejectedClaims) {
+    const filtered = portfolioInsightRoute.filterUnsupportedFinancialCards({
+      cards: [insightCard('macro', claim, { sourceIds: [article.id] })],
+    }, context);
+    assert.deepEqual(filtered.cards, []);
+  }
+});
+
+test('macro card without portfolio context or verified source citation is rejected', () => {
+  const article = rbiMacroArticle();
+  const citedCard = insightCard('macro', 'Rates may affect broad debt-market conditions.', {
+    sourceIds: [article.id],
+  });
+  const noPortfolio = baseContext({
+    facts: { totals: {} },
+    marketNews: { articles: [article] },
+  });
+  const noCitation = baseContext({ marketNews: { articles: [article] } });
+
+  assert.deepEqual(
+    portfolioInsightRoute.filterUnsupportedFinancialCards({ cards: [citedCard] }, noPortfolio).cards,
+    [],
+  );
+  assert.deepEqual(
+    portfolioInsightRoute.filterUnsupportedFinancialCards({
+      cards: [{ ...citedCard, sourceIds: [] }],
+    }, noCitation).cards,
+    [],
+  );
 });
 
 test('analyst price targets stay in general Market News and never become portfolio returns', () => {

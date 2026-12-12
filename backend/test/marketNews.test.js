@@ -6,6 +6,8 @@ const {
   parseFeedXmlDetailed,
   classifyArticle,
   deduplicateArticles,
+  scoreArticleRelevance,
+  scoreArticleQuality,
   selectDiverseArticles,
   sanitizeUntrustedText,
   getMarketNews,
@@ -92,29 +94,33 @@ test('similar headlines from different publishers are grouped with corroborating
   assert.equal(articles[0].corroboratingSources.length, 1);
 });
 
-test('source caps keep one publisher from dominating a feed batch', () => {
-  const originalLimit = process.env.MARKET_NEWS_PER_SOURCE_LIMIT;
-  process.env.MARKET_NEWS_PER_SOURCE_LIMIT = '2';
-  try {
-    const articles = [
-      ...Array.from({ length: 5 }, (_, index) => ({
-        sourceName: 'The Economic Times',
-        rankingScore: 90 - index,
-        publishedAt: `2026-12-${String(12 - index).padStart(2, '0')}T10:00:00Z`,
-      })),
-      ...Array.from({ length: 3 }, (_, index) => ({
-        sourceName: 'Mint',
-        rankingScore: 80 - index,
-        publishedAt: `2026-12-${String(12 - index).padStart(2, '0')}T09:00:00Z`,
-      })),
-    ];
-    const selected = selectDiverseArticles(articles, 10);
-    assert.equal(selected.filter((article) => article.sourceName === 'The Economic Times').length, 2);
-    assert.equal(selected.filter((article) => article.sourceName === 'Mint').length, 2);
-  } finally {
-    if (originalLimit === undefined) delete process.env.MARKET_NEWS_PER_SOURCE_LIMIT;
-    else process.env.MARKET_NEWS_PER_SOURCE_LIMIT = originalLimit;
-  }
+test('publisher diversity is a soft tie-breaker, not a per-publisher quota', () => {
+  const articles = [
+    ...Array.from({ length: 5 }, (_, index) => ({
+      sourceName: 'The Economic Times',
+      title: `Market report ${index}`,
+      relevantTopics: ['RBI monetary policy'],
+      eventSignificance: 'high',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      publishedAt: '2026-12-12T10:00:00Z',
+    })),
+    ...Array.from({ length: 3 }, (_, index) => ({
+      sourceName: 'Mint',
+      title: `Policy report ${index}`,
+      relevantTopics: ['RBI monetary policy'],
+      eventSignificance: 'high',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      publishedAt: '2026-12-12T10:00:00Z',
+    })),
+  ];
+  const selected = selectDiverseArticles(articles, 10);
+
+  assert.equal(selected.length, 8);
+  assert.equal(selected.filter((article) => article.sourceName === 'The Economic Times').length, 5);
+  assert.equal(selected.filter((article) => article.sourceName === 'Mint').length, 3);
+  assert.notEqual(selected[0].sourceName, selected[1].sourceName);
 });
 
 test('relevance ranks above generic headlines and selected articles explain their inclusion', () => {
@@ -140,11 +146,118 @@ test('relevance ranks above generic headlines and selected articles explain thei
   assert.match(selected[1].selectionReason, /general market coverage/);
 });
 
-test('selection caps an imbalanced publisher and retains corroborating duplicate sources', async () => {
-  const originalLimit = process.env.MARKET_NEWS_PER_SOURCE_LIMIT;
-  process.env.MARKET_NEWS_PER_SOURCE_LIMIT = '1';
+test('regulatory and macro headlines outrank listicles, dividends, buybacks and IPO gossip', () => {
+  const articles = [
+    {
+      id: 'listicle',
+      title: 'Top 5 mutual funds with consistent returns',
+      sourceName: 'Publisher A',
+      relevantTopics: ['Mutual fund flows'],
+      eventSignificance: 'high',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      publishedAt: '2026-12-12T10:00:00.000Z',
+    },
+    {
+      id: 'ipo',
+      title: 'IPO buzz: company plans a public offering',
+      sourceName: 'Publisher B',
+      relevantTopics: ['Equity markets'],
+      eventSignificance: 'medium',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      publishedAt: '2026-12-12T11:00:00.000Z',
+    },
+    {
+      id: 'dividend',
+      title: 'Company dividend growth draws investor attention',
+      sourceName: 'Publisher C',
+      relevantTopics: ['Equity markets'],
+      eventSignificance: 'medium',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      publishedAt: '2026-12-12T12:00:00.000Z',
+    },
+    {
+      id: 'buyback',
+      title: 'Company announces share buyback plan',
+      sourceName: 'Publisher D',
+      relevantTopics: ['Equity markets'],
+      eventSignificance: 'medium',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      publishedAt: '2026-12-12T13:00:00.000Z',
+    },
+    {
+      id: 'analyst-roundup',
+      title: 'Analyst roundup names five stock picks for next year',
+      sourceName: 'Publisher E',
+      relevantTopics: ['Equity markets'],
+      eventType: 'analyst-price-target',
+      eventSignificance: 'high',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      publishedAt: '2026-12-12T14:00:00.000Z',
+    },
+    {
+      id: 'celebrity-opinion',
+      title: 'Celebrity investor reveals favorite small-cap stocks',
+      sourceName: 'Publisher F',
+      relevantTopics: ['Equity markets'],
+      eventSignificance: 'medium',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      publishedAt: '2026-12-12T15:00:00.000Z',
+    },
+    {
+      id: 'amfi',
+      title: 'AMFI data shows growing monthly mutual fund inflows',
+      sourceName: 'Publisher G',
+      relevantTopics: classifyArticle('AMFI data shows growing monthly mutual fund inflows', '').relevantTopics,
+      eventSignificance: 'medium',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      publishedAt: '2026-12-12T16:00:00.000Z',
+    },
+    {
+      id: 'rbi',
+      title: 'RBI changes repo rate in latest monetary policy decision',
+      sourceName: 'Reserve Bank of India',
+      relevantTopics: ['RBI monetary policy', 'Interest rates'],
+      eventSignificance: 'high',
+      articleFreshness: 'recent',
+      sourceConfidence: 'high',
+      sourceReliability: 'official',
+      publishedAt: '2026-12-11T10:00:00.000Z',
+    },
+  ];
+  const selected = selectDiverseArticles(articles, 8);
+
+  assert.equal(selected[0].id, 'rbi');
+  assert.equal(selected.length, 8);
+  assert.ok(scoreArticleRelevance(articles.find((article) => article.id === 'rbi'))
+    > scoreArticleRelevance(articles.find((article) => article.id === 'listicle')));
+  assert.ok(scoreArticleRelevance(articles.find((article) => article.id === 'amfi')) > 0);
+  assert.ok(scoreArticleQuality(articles.find((article) => article.id === 'rbi')) > 0);
+  assert.ok(selected.findIndex((article) => article.id === 'dividend') > 0);
+  assert.ok(selected.findIndex((article) => article.id === 'buyback') > 0);
+  assert.ok(selected.findIndex((article) => article.id === 'analyst-roundup') > 0);
+  assert.ok(selected.findIndex((article) => article.id === 'celebrity-opinion') > 0);
+});
+
+test('publisher tie-breaking preserves all valid articles and retains corroborating duplicate sources', async () => {
   clearMarketNewsCache();
-  const makeArticle = (id, sourceName, score, title = `${sourceName} distinct market story ${id}`) => ({
+  const distinctHeadlines = {
+    'et-0': 'Technology earnings climb sharply after quarterly demand update',
+    'et-1': 'Government bond auction draws strong institutional demand',
+    'et-2': 'Energy imports shift as crude prices move lower',
+    'et-3': 'Consumer demand improves across regional retail markets',
+    'et-4': 'Infrastructure spending rises in latest state budget review',
+    'et-5': 'Banking liquidity conditions ease during the trading week',
+    'et-6': 'Rupee volatility increases amid global currency changes',
+    'mint-1': 'Gold prices fluctuate as overseas bullion markets react',
+  };
+  const makeArticle = (id, sourceName, score, title = distinctHeadlines[id]) => ({
     id,
     title,
     sourceName,
@@ -171,14 +284,14 @@ test('selection caps an imbalanced publisher and retains corroborating duplicate
         ],
     });
 
-    assert.equal(result.articles.length, 2);
-    assert.deepEqual(result.articles.map((article) => article.sourceName).sort(), ['Mint', 'The Economic Times']);
+    assert.equal(result.articles.length, 9);
+    assert.equal(result.articles.filter((article) => article.sourceName === 'The Economic Times').length, 8);
+    assert.equal(result.articles.filter((article) => article.sourceName === 'Mint').length, 1);
+    assert.notEqual(result.articles[0].sourceName, result.articles[1].sourceName);
     assert.ok(result.articles.every((article) => article.selectionReason));
-    assert.equal(result.articles[0].sources.length, 2);
+    assert.ok(result.articles.some((article) => article.sources.length === 2));
   } finally {
     clearMarketNewsCache();
-    if (originalLimit === undefined) delete process.env.MARKET_NEWS_PER_SOURCE_LIMIT;
-    else process.env.MARKET_NEWS_PER_SOURCE_LIMIT = originalLimit;
   }
 });
 
@@ -346,7 +459,7 @@ test('provider health preserves validation failures and stale-content exclusions
   }
 });
 
-test('market headlines and publisher summaries are excluded from AI insight context', () => {
+test('only validated macro headlines, never RSS summaries or generic news, enter AI context', () => {
   const now = new Date('2026-12-12T12:00:00.000Z');
   const mintProvider = {
     id: 'mint-market',
@@ -361,12 +474,33 @@ test('market headlines and publisher summaries are excluded from AI insight cont
     date: 'Fri, 11 Dec 2026 10:00:00 +0530',
     description: 'Publisher RSS summary',
   })}</channel></rss>`;
-  const [article] = parseFeedXml(xml, mintProvider, now.toISOString(), now);
-  const promptContext = JSON.parse(buildModelContext({ marketNews: { articles: [article] } }));
+  const [genericArticle] = parseFeedXml(xml, mintProvider, now.toISOString(), now);
+  const macroArticle = {
+    id: 'rbi-policy',
+    title: 'RBI changes repo rate in latest monetary policy decision',
+    sourceName: 'Reserve Bank of India',
+    sourceUrl: 'https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=64030',
+    publishedAt: now.toISOString(),
+    summary: 'Publisher RSS summary',
+    eventType: 'policy-or-economic-data',
+    eventLabel: 'Policy or economic data',
+    relevantTopics: ['RBI monetary policy', 'Interest rates'],
+    sourceConfidence: 'high',
+    sourceReliability: 'official',
+    verificationStatus: 'official-source',
+    articleFreshness: 'fresh',
+    promptSummaryAllowed: false,
+  };
+  const promptContext = JSON.parse(buildModelContext({
+    marketNews: { articles: [macroArticle, genericArticle] },
+  }));
 
-  assert.equal(article.promptSummaryAllowed, false);
-  assert.equal(promptContext.marketNewsExcludedFromInsightGeneration, true);
-  assert.equal(JSON.stringify(promptContext).includes(article.title), false);
+  assert.equal(macroArticle.promptSummaryAllowed, false);
+  assert.equal(promptContext.generalMarketNewsExcludedFromInsightGeneration, true);
+  assert.deepEqual(promptContext.macroEvidence.map((item) => item.id), ['rbi-policy']);
+  assert.equal(promptContext.macroEvidence[0].title, macroArticle.title);
+  assert.equal(JSON.stringify(promptContext).includes('Publisher RSS summary'), false);
+  assert.equal(JSON.stringify(promptContext).includes(genericArticle.title), false);
   assert.equal(Object.hasOwn(promptContext, 'marketNews'), false);
 });
 
@@ -663,11 +797,29 @@ test('empty AI cards produce factual rule-based portfolio observations', () => {
   );
 
   assert.equal(normalized.cards.length, 1);
-  assert.match(normalized.summary, /neutral snapshot/i);
+  assert.match(normalized.summary, /portfolio value is ₹12,56,903/i);
   assert.match(normalized.cards[0].message, /₹12,56,903/);
   assert.deepEqual(normalized.cards[0].relatedSchemes, []);
   assert.doesNotMatch(normalized.cards.map((card) => card.message).join(' '), /concentration/i);
   assert.doesNotMatch(normalized.cards.map((card) => card.message).join(' '), /\b(buy|sell|redeem)\b/i);
+});
+
+test('verified portfolio summary ignores model claims and omits unavailable allocation percentages', () => {
+  const normalized = portfolioInsightRoute.normalizeInsightPayload({
+    summary: 'Your portfolio is likely to benefit from the RBI decision.',
+    cards: [],
+  }, new Set([123456]), {
+    facts: {
+      asOfDate: '11-12-2026',
+      totals: { currentValue: 1_000, investedAmount: 900, totalProfitLoss: 100 },
+      concentration: { largestAllocationPct: null },
+    },
+    marketNews: { articles: [] },
+    marketContext: {},
+  });
+
+  assert.match(normalized.summary, /Portfolio value is/);
+  assert.doesNotMatch(normalized.summary, /benefit|RBI decision|0\.0%/i);
 });
 
 test('no supported calculation returns a compatible empty insight-card collection', () => {
@@ -775,7 +927,7 @@ test('AI prompt compacts portfolio and news context within a bounded payload', (
   const modelContext = JSON.parse(buildModelContext(context));
   const prompt = buildPortfolioPrompt(context);
 
-  assert.equal(modelContext.marketNewsExcludedFromInsightGeneration, true);
+  assert.equal(modelContext.generalMarketNewsExcludedFromInsightGeneration, true);
   assert.equal(Object.hasOwn(modelContext, 'marketNews'), false);
   assert.doesNotMatch(JSON.stringify(modelContext), /Market headline|article-0/);
   assert.equal(Object.prototype.hasOwnProperty.call(modelContext.facts, 'largestHoldings'), false);
