@@ -17,7 +17,6 @@ router.get('/holdings', async (req, res) => {
         return res.json({
             user: {
                 name: user.name || 'Demo Investor',
-                email: user.email || '',
                 photo: user.photo || ''
             },
             holdings: user.holdings || [],

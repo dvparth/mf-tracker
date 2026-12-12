@@ -57,7 +57,11 @@ async function callGroqModel({
   if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
   messages.push({ role: 'user', content: prompt });
 
-  const response = await fetch(GROQ_CHAT_COMPLETIONS_ENDPOINT, {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  let response;
+  try {
+    response = await fetch(GROQ_CHAT_COMPLETIONS_ENDPOINT, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -70,14 +74,27 @@ async function callGroqModel({
       temperature: 0.2,
       response_format: { type: 'json_object' },
     }),
-  });
+    signal: controller.signal,
+    });
+  } catch (error) {
+    const timeoutError = new Error('Groq request timed out.');
+    timeoutError.status = 504;
+    throw timeoutError;
+  } finally {
+    clearTimeout(timeout);
+  }
 
   const text = await response.text();
+  if (text.length > 250_000) {
+    const error = new Error('Groq response exceeded the allowed size.');
+    error.status = 502;
+    throw error;
+  }
   let data;
   try {
     data = JSON.parse(text);
   } catch (e) {
-    throw new Error(`Groq returned invalid JSON (${response.status}): ${text.substring(0, 200)}`);
+    throw new Error(`Groq returned invalid JSON (${response.status}).`);
   }
 
   if (!response.ok) {

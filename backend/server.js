@@ -13,7 +13,8 @@ const demoRoutes = require('./routes/demo');
 const setupPassport = require('./auth/passport');
 const cookieParser = require('cookie-parser');
 const { requireAuth } = require('./middleware/authMiddleware');
-const { generalLimiter, authLimiter, dataLimiter, aiLimiter } = require('./middleware/rateLimits');
+const { generalLimiter, authLimiter, dataLimiter, aiLimiter, mutationLimiter } = require('./middleware/rateLimits');
+const { validateSecurityConfig } = require('./config/security');
 
 const app = express();
 // When running behind a proxy (Render, Heroku, etc.) trust the first proxy so
@@ -45,9 +46,7 @@ const corsOptions = {
     if (allowedOrigins.includes(normalizedOrigin) || isLocalDevelopmentOrigin(normalizedOrigin)) {
       return callback(null, true);
     }
-
-    const msg = 'The CORS policy for this site does not allow access from the specified Origin.';
-    return callback(new Error(msg), false);
+    return callback(null, false);
   },
   credentials: true,
   optionsSuccessStatus: 200
@@ -74,7 +73,7 @@ app.use('/auth', authLimiter, authRoutes);
 
 // Schemes metadata and user holdings
 app.use('/schemes', dataLimiter, schemesRoutes);
-app.use('/user/holdings', userHoldingsRoutes);
+app.use('/user/holdings', requireAuth, mutationLimiter, userHoldingsRoutes);
 app.use('/demo', dataLimiter, demoRoutes);
 
 app.use('/api/portfolioInsight', requireAuth, aiLimiter, portfolioInsightRoutes);
@@ -99,21 +98,32 @@ app.get('/', (req, res) => {
 const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI;
 
+try {
+  validateSecurityConfig();
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
+
 // Require a MongoDB connection for DB-backed endpoints (schemes, users). Fail fast if missing.
 if (!MONGO_URI) {
   console.error('MONGO_URI not set — this app requires a MongoDB connection for scheme metadata and user data. Exiting.');
   process.exit(1);
 }
 
-mongoose.connect(MONGO_URI)
-  .then(() => {
-    console.log('MongoDB connected');
-    // Start the HTTP server only after MongoDB has successfully connected
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`Server running on port ${PORT}`);
-    });
-  })
-  .catch((err) => {
-    console.error('MongoDB connection error:', err);
+async function start() {
+  await mongoose.connect(MONGO_URI);
+  console.log('MongoDB connected');
+  return app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+}
+
+if (require.main === module) {
+  start().catch((err) => {
+    console.error('MongoDB connection error:', err.message);
     process.exit(1);
   });
+}
+
+module.exports = app;

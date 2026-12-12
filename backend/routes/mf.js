@@ -38,7 +38,7 @@ async function fetchSchemePayload(schemeCode, useHybrid) {
     const scheme = { scheme_code: schemeCode };
     if (useHybrid) {
         const rapidKey = process.env.RAPIDAPI_KEY || '';
-        const rapidHost = process.env.RAPIDAPI_HOST || 'latest-mutual-fund-nav.p.rapidapi.com';
+        const rapidHost = 'latest-mutual-fund-nav.p.rapidapi.com';
 
         if (!rapidKey) {
             return await fetchSchemeDataUsingAdapter('mfapi', scheme);
@@ -71,7 +71,7 @@ async function handleSchemeRequest(req, res, useHybrid = false) {
                 const data = await fetchSchemePayload(schemeCode, useHybrid);
                 return { schemeCode, source: data.source || (useHybrid ? 'rapidapi' : 'mfapi'), data };
             } catch (err) {
-                return { schemeCode, error: err.message || 'Failed to fetch scheme data' };
+                return { schemeCode, error: 'Failed to fetch scheme data' };
             }
         }
     );

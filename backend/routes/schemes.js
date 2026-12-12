@@ -17,7 +17,8 @@ async function searchMfApi(query) {
     const response = await axios.get('https://api.mfapi.in/mf/search', {
         params: { q: query },
         timeout: 5000,
-        maxRedirects: 0
+        maxRedirects: 0,
+        maxContentLength: 1024 * 1024
     });
     const data = Array.isArray(response.data) ? response.data : [];
     return data.map(normalizeScheme).filter(s => Number.isFinite(s.scheme_code) && s.scheme_name);

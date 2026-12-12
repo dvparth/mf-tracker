@@ -135,7 +135,7 @@ async function triggerRapidBatchFetch(rapidKey, rapidHost) {
                     }
                 };
                 
-                const r = await axios.request({ ...options, timeout: 5000, maxRedirects: 0 });
+                const r = await axios.request({ ...options, timeout: 5000, maxRedirects: 0, maxContentLength: 2 * 1024 * 1024 });
                 const rapidLastResponse = Array.isArray(r && r.data) ? r.data : (r && r.data ? r.data : null);
                 resolve(rapidLastResponse);
             } catch (err) {
@@ -161,7 +161,8 @@ const adapters = {
         const p = (async () => {
             const res = await axios.get(`https://api.mfapi.in/mf/${code}`, {
                 timeout: 8000,
-                maxRedirects: 0
+                maxRedirects: 0,
+                maxContentLength: 4 * 1024 * 1024
             });
             const payload = res && res.data ? res.data : {};
             // mfapi returns { meta, data }

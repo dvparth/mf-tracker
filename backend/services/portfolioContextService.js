@@ -109,6 +109,8 @@ async function fetchMarketSymbol(symbolConfig) {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbolConfig.symbol)}?range=5d&interval=1d`;
   const response = await axios.get(url, {
     timeout: 2500,
+    maxContentLength: 1024 * 1024,
+    maxRedirects: 0,
     headers: { 'User-Agent': 'mf-tracker/1.0' },
   });
   const result = response.data?.chart?.result?.[0];

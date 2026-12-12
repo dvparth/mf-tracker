@@ -143,27 +143,54 @@ function parseModelJson(rawText) {
   throw error;
 }
 
-function normalizeInsightPayload(rawPayload) {
+function normalizeInsightPayload(rawPayload, submittedSchemeCodes) {
   if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
     const error = new Error('AI response did not match the expected insight schema.');
     error.status = 502;
     throw error;
   }
 
-  const summary = typeof rawPayload.summary === 'string' ? rawPayload.summary.trim() : '';
+  const summary = typeof rawPayload.summary === 'string'
+    ? rawPayload.summary.trim()
+    : '';
+  if (summary.length > 500) {
+    throw Object.assign(new Error('AI response exceeded the allowed field length.'), { status: 502 });
+  }
   const cardsRaw = Array.isArray(rawPayload.cards) ? rawPayload.cards : [];
-  const cards = cardsRaw.slice(0, 5).map((card) => {
-    const type = CARD_TYPES.has(card?.type) ? card.type : 'watchpoint';
-    const severity = SEVERITIES.has(card?.severity) ? card.severity : 'neutral';
+  if (cardsRaw.length !== 3) {
+    const error = new Error('AI response did not include exactly three cards.');
+    error.status = 502;
+    throw error;
+  }
+  const cards = cardsRaw.map((card) => {
+    if (!card || typeof card !== 'object' || Array.isArray(card)) {
+      throw Object.assign(new Error('AI response did not match the expected insight schema.'), { status: 502 });
+    }
+    if (!CARD_TYPES.has(card.type) || !SEVERITIES.has(card.severity)) {
+      throw Object.assign(new Error('AI response did not match the expected insight schema.'), { status: 502 });
+    }
+    if (typeof card.title !== 'string' || typeof card.message !== 'string') {
+      throw Object.assign(new Error('AI response did not match the expected insight schema.'), { status: 502 });
+    }
+    if (card.title.length > 120 || card.message.length > 1000) {
+      throw Object.assign(new Error('AI response exceeded the allowed field length.'), { status: 502 });
+    }
+    const type = card.type;
+    const severity = card.severity;
     const relatedSchemes = Array.isArray(card?.relatedSchemes)
-      ? card.relatedSchemes.map(Number).filter(Number.isFinite)
+      ? card.relatedSchemes.map(Number)
+        .filter(Number.isInteger)
+        .filter((code) => submittedSchemeCodes.has(code))
+        .filter((code, index, codes) => codes.indexOf(code) === index)
       : [];
 
     return {
       type,
-      title: typeof card?.title === 'string' && card.title.trim() ? card.title.trim() : 'Portfolio observation',
+      title: typeof card?.title === 'string' && card.title.trim()
+        ? card.title.trim().slice(0, 120)
+        : 'Portfolio observation',
       severity,
-      message: typeof card?.message === 'string' ? card.message.trim() : '',
+      message: typeof card?.message === 'string' ? card.message.trim().slice(0, 1_000) : '',
       relatedSchemes,
     };
   }).filter((card) => card.message);
@@ -187,7 +214,7 @@ router.post('/', async (req, res) => {
 
     const portfolioHash = getPortfolioHash(portfolioDetails);
     const cacheDate = new Date().toISOString().slice(0, 10);
-    const cacheKey = `${portfolioHash}:${cacheDate}`;
+    const cacheKey = `${req.user.id}:${portfolioHash}:${cacheDate}`;
     if (!refresh && insightCache.has(cacheKey)) {
       return res.json(insightCache.get(cacheKey));
     }
@@ -203,7 +230,8 @@ router.post('/', async (req, res) => {
     const prompt = buildPortfolioPrompt(enrichedContext);
     const systemPrompt = buildPortfolioSystemPrompt();
     const insightResult = await callGroqModel({ prompt, systemPrompt });
-    const parsedInsight = normalizeInsightPayload(parseModelJson(insightResult.reply));
+    const submittedSchemeCodes = new Set(portfolioDetails.schemes.map((scheme) => scheme.scheme_code));
+    const parsedInsight = normalizeInsightPayload(parseModelJson(insightResult.reply), submittedSchemeCodes);
 
     const responseBody = {
       summary: parsedInsight.summary,
