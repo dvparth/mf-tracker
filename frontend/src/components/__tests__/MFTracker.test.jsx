@@ -57,6 +57,11 @@ describe('MFTracker', () => {
                     ok: true,
                     json: () => Promise.resolve({
                         summary: 'Portfolio is positive overall.',
+                        marketOverview: {
+                            headline: 'Broad market context is available',
+                            asOf: '2026-12-12T12:00:00Z',
+                            marketMood: 'neutral'
+                        },
                         cards: [
                             {
                                 type: 'performance',
@@ -66,6 +71,20 @@ describe('MFTracker', () => {
                                 relatedSchemes: [147946]
                             }
                         ],
+                        marketNews: [{
+                            id: 'article-test',
+                            title: 'Test market update',
+                            sourceName: 'Economic Times',
+                            sourceUrl: 'https://economictimes.indiatimes.com/markets/stocks/news/test',
+                            publishedAt: '2026-12-12T10:00:00Z',
+                            relevance: 'Broad market relevance.'
+                        }],
+                        dataQuality: {
+                            portfolioAsOf: '01-10-2025',
+                            newsAsOf: '2026-12-12T12:00:00Z',
+                            staleData: false,
+                            limitations: []
+                        },
                         provider: 'github',
                         model: 'openai/gpt-4.1',
                         portfolioHash: 'testhash'
@@ -86,6 +105,12 @@ describe('MFTracker', () => {
 
         // Summary header (owner name) should be present
         expect(screen.getByText(/Test User/i)).toBeInTheDocument();
+
+        await waitFor(() => expect(screen.getByText(/Test market update/i)).toBeInTheDocument());
+        expect(screen.getByRole('link', { name: /Test market update/i })).toHaveAttribute(
+            'href',
+            'https://economictimes.indiatimes.com/markets/stocks/news/test'
+        );
 
         // Note: Function call assertions disabled due to mock issues
         // The important thing is that the component renders correctly with batch API

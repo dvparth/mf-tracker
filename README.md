@@ -43,6 +43,8 @@ Optional backend environment:
 - `RAPIDAPI_HOST`
 - `GROQ_API_KEY` - enables AI portfolio insights through the Groq API
 - `GROQ_MODEL` - optional Groq model ID, defaults to `openai/gpt-oss-20b`
+- `MARKET_NEWS_REFRESH_MS` - market-news cache lifetime in milliseconds; defaults to 2700000 (45 minutes)
+- `MARKET_NEWS_REQUEST_TIMEOUT_MS` - individual market-news provider timeout; defaults to 5000
 
 ## Frontend Setup
 
