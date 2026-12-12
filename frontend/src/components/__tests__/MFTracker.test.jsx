@@ -60,7 +60,16 @@ describe('MFTracker', () => {
                         marketOverview: {
                             headline: 'Broad market context is available',
                             asOf: '2026-12-12T12:00:00Z',
-                            marketMood: 'neutral'
+                            marketDataAsOf: '2026-12-12T10:00:00Z',
+                            fetchedAt: '2026-12-12T12:00:00Z',
+                            generatedAt: '2026-12-12T12:01:00Z',
+                            marketMood: 'neutral',
+                            dataMode: 'latest-available-daily',
+                            isLive: false,
+                            indices: [
+                                { label: 'Nifty 50', symbol: '^NSEI', latest: 20000, changePct: 0.5 },
+                                { label: 'Sensex', symbol: '^BSESN', latest: 80000, changePct: -0.2 }
+                            ]
                         },
                         cards: [
                             {
@@ -68,6 +77,26 @@ describe('MFTracker', () => {
                                 title: 'Positive return',
                                 severity: 'positive',
                                 message: 'The test portfolio is showing gains.',
+                                whatHappened: 'The market index moved.',
+                                portfolioImpact: 'The portfolio has a calculated large-cap allocation.',
+                                recommendedReview: 'Review the allocation against the target.',
+                                relevanceLevel: 'indirect',
+                                relevanceReason: 'Potential indirect link through inferred categories.',
+                                sourceConfidence: 'high',
+                                sourceConfidenceReason: 'Publisher attribution validated.',
+                                portfolioImpactConfidence: 'low',
+                                portfolioImpactConfidenceReason: 'No verified company-level holdings.',
+                                evidence: [{
+                                    id: 'article-test',
+                                    title: 'Evidence-backed market article',
+                                    sourceName: 'Economic Times',
+                                    sourceUrl: 'https://economictimes.indiatimes.com/markets/stocks/news/evidence',
+                                    publishedAt: '2026-12-12T10:00:00Z',
+                                    sources: [{
+                                        sourceName: 'Economic Times',
+                                        sourceUrl: 'https://economictimes.indiatimes.com/markets/stocks/news/evidence'
+                                    }]
+                                }],
                                 relatedSchemes: [147946]
                             }
                         ],
@@ -77,13 +106,38 @@ describe('MFTracker', () => {
                             sourceName: 'Economic Times',
                             sourceUrl: 'https://economictimes.indiatimes.com/markets/stocks/news/test',
                             publishedAt: '2026-12-12T10:00:00Z',
+                            category: 'market',
+                            selectionReason: 'Selected for Equity markets; recently published.',
                             relevance: 'Broad market relevance.'
                         }],
+                        benchmarkComparison: {
+                            available: false,
+                            message: 'Benchmark comparison is currently unavailable.'
+                        },
                         dataQuality: {
                             portfolioAsOf: '01-10-2025',
                             newsAsOf: '2026-12-12T12:00:00Z',
+                            newsFetchedAt: '2026-12-12T12:00:00Z',
+                            marketDataAsOf: '2026-12-12T10:00:00Z',
+                            generatedAt: '2026-12-12T12:01:00Z',
+                            freshness: { portfolio: 'stale', market: 'fresh', news: 'fresh' },
                             staleData: false,
-                            limitations: []
+                            limitations: ['Verified fund holdings are unavailable; categories are inferred.'],
+                            newsProviderStatuses: [{
+                                id: 'rbi',
+                                sourceName: 'Reserve Bank of India',
+                                providerReachable: true,
+                                fetchStatus: 'success',
+                                articlesReturned: 10,
+                                normalizedArticles: 10,
+                                validatedArticles: 10,
+                                freshEligibleArticles: 0,
+                                relevantArticles: 0,
+                                validButIrrelevantArticles: 0,
+                                rejectionReasons: {},
+                                exclusionReasons: { 'published-too-old': 10 },
+                                ingestionStatus: 'no-current-articles'
+                            }]
                         },
                         context: {
                             factsIncluded: true,
@@ -100,6 +154,8 @@ describe('MFTracker', () => {
         });
 
         const mockUser = { name: 'Test User', email: 'test@example.com' };
+        const originalInnerWidth = window.innerWidth;
+        window.innerWidth = 390;
         render(<MFTracker user={mockUser} darkMode={false} setDarkMode={() => { }} />);
 
         // loader should show initially
@@ -113,10 +169,30 @@ describe('MFTracker', () => {
         await waitFor(() => expect(screen.getByText('Rule-based fallback')).toBeInTheDocument());
 
         await waitFor(() => expect(screen.getByText(/Test market update/i)).toBeInTheDocument());
+        expect(screen.getByText(/Nifty 50: 20,000 \(\+0.50%\)/)).toBeInTheDocument();
+        expect(screen.getByText(/Portfolio NAV as of 01-10-2025/)).toBeInTheDocument();
+        expect(screen.getByText(/Verified fund holdings are unavailable/)).toBeInTheDocument();
         expect(screen.getByRole('link', { name: /Test market update/i })).toHaveAttribute(
             'href',
             'https://economictimes.indiatimes.com/markets/stocks/news/test'
         );
+        expect(screen.getByRole('link', { name: /Test market update/i })).toBeVisible();
+        expect(screen.getByText(/General financial coverage, not a portfolio recommendation/i)).toBeInTheDocument();
+        expect(screen.getByText(/Why selected: Selected for Equity markets/i)).toBeInTheDocument();
+        expect(screen.getByText(/Reserve Bank of India: reachable/i)).not.toBeVisible();
+        await userEvent.click(screen.getByRole('button', { name: /Data quality details/i }));
+        expect(await screen.findByText(/Reserve Bank of India: reachable/i)).toBeInTheDocument();
+        window.innerWidth = originalInnerWidth;
+        await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+        const evidenceLinks = await screen.findAllByRole('link', { name: 'Evidence-backed market article' });
+        expect(evidenceLinks[0]).toHaveAttribute(
+            'href',
+            'https://economictimes.indiatimes.com/markets/stocks/news/evidence'
+        );
+        expect(screen.getByText(/Source confidence: high/)).toBeInTheDocument();
+        expect(screen.getByText(/Portfolio-impact confidence: low/)).toBeInTheDocument();
+        expect(screen.getByText('Benchmark comparison is currently unavailable.')).toBeInTheDocument();
+        expect(screen.getByText('Daily data · not live')).toBeInTheDocument();
 
         // Note: Function call assertions disabled due to mock issues
         // The important thing is that the component renders correctly with batch API

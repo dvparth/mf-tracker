@@ -119,7 +119,7 @@ test('Groq length finish reason surfaces a bounded-output error', async () => {
   });
 });
 
-test('portfolio prompt leaves trusted market-news output to the backend', () => {
+test('portfolio prompt excludes general market headlines from insight generation', () => {
   const prompt = buildPortfolioPrompt({
     facts: { totals: {}, categoryExposure: [], largestHoldings: [] },
     marketNews: {
@@ -127,7 +127,12 @@ test('portfolio prompt leaves trusted market-news output to the backend', () => 
       articles: [{ id: 'trusted-1', title: 'Market headline', summary: 'A verified report.' }],
     },
   });
-  assert.match(prompt, /backend adds trusted marketNews records/i);
-  assert.match(prompt, /"articles":\[\{"id":"trusted-1"/);
-  assert.doesNotMatch(prompt, /"marketNews":\[\{/);
+  assert.match(prompt, /backend computes market overview/i);
+  assert.match(prompt, /financial news is rendered separately in Market News/i);
+  assert.doesNotMatch(prompt, /Market headline|A verified report|trusted-1/);
+  assert.match(prompt, /model context intentionally excludes article headlines/i);
+  assert.doesNotMatch(prompt, /"sourceUrl":/);
+  assert.match(prompt, /Benchmark comparison is currently unavailable/i);
+  assert.match(prompt, /not historical volatility/i);
+  assert.match(prompt, /Analyst price targets/i);
 });

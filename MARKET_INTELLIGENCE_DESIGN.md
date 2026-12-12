@@ -4,26 +4,42 @@
 
 The market-news layer is independent of portfolio data and AI insight caching.
 
-1. `marketNewsService.js` fetches permitted RSS feeds with a 5-second default timeout.
-2. Feed content is normalized, deduplicated, dated, and classified deterministically.
-3. `portfolioContextService.js` combines verified indices, news, portfolio facts, and category exposure.
-4. `llmService.js` sends only structured facts and source metadata to Groq.
-5. `portfolioInsight.js` validates cards, source IDs, URLs, and related scheme codes before responding.
-6. React renders market pulse, portfolio observations, review actions, and publisher links.
+1. `marketNewsService.js` fetches permitted RSS feeds with bounded timeouts and an independent 45-minute cache.
+2. Feed content is normalized, source/URL/date validated, freshness-filtered, classified by claim type, deduplicated before ranking, ranked deterministically, and capped per publisher. Rejection reasons and valid-but-stale/irrelevant counts remain separate.
+3. `portfolioContextService.js` combines latest available daily Nifty 50/Sensex observations, cached news, calculated portfolio facts, and expected business-day NAV freshness.
+4. `llmService.js` sends bounded structured portfolio facts to Groq but excludes article headlines because no verified fund-to-company holdings links exist.
+5. `portfolioInsight.js` accepts only supported portfolio calculations as insight cards; general articles stay in the separate trusted `marketNews` response field.
+6. React renders Market Pulse, portfolio observations, diversified Market News, and expandable technical diagnostics using the existing responsive card styles.
 
 ## Trust Boundaries
 
 - News titles and summaries are untrusted text.
 - Instruction-like text is removed before model prompting.
 - The model cannot supply source URLs or IDs; the backend resolves them from cached RSS records.
+- Market-news titles and summaries are not sent to the model. Generic headlines cannot become portfolio insight cards or review actions.
 - A card cannot cite a scheme code outside the submitted portfolio.
-- Fund-name category inference is explicitly labelled approximate.
-- Fund-specific news claims require underlying holdings data, which this application does not currently possess.
+- Fund-name category inference is explicitly labelled unverified.
+- News relevance is classified as direct, indirect, or general only from verified data. Current scheme categories are inferred, so portfolio news relevance remains general.
+- Verified underlying fund holdings, sector/company exposure, disclosure dates, and fund overlap are not available in the current data model. No direct issuer-level news match is claimed.
+- News cards never receive related scheme IDs without verified fund holdings. Portfolio calculations may reference scheme IDs only when they are computed from submitted scheme values.
+- Source confidence and portfolio-impact confidence are independent. Publisher attribution does not establish that an article affects a particular portfolio.
+- Analyst targets, implied upside, company guidance, forecasts, historical performance, and realized returns are distinct claim types.
+- A one-day move is not historical volatility or drawdown. Those measures are unavailable without an adequate return series.
+- Concentration means largest mutual-fund allocation / total current portfolio value. The documented thresholds are moderate at 30% and high at 45%; only a high single-fund allocation produces a caution. No stock, sector, or overlap concentration is inferred.
+- Portfolio and benchmark performance cannot be compared: matched periods, valuation history, and comparable return methodologies are not available. The API reports “Benchmark comparison is currently unavailable.”
+- Relevance ranking is deterministic, prioritizes classified-topic relevance, then source credibility, freshness, event significance, and quality. Publisher limits are configurable and selection reasons are shown without numeric scores.
 
 ## Caching
 
-- News cache refreshes every 45 minutes by default.
-- `MARKET_NEWS_REFRESH_MS` and `MARKET_NEWS_REQUEST_TIMEOUT_MS` tune the policy.
+- News cache refreshes every 45 minutes and market-index cache every 15 minutes by default; last-known-good data is retained with a stale flag when a complete refresh fails.
+- `MARKET_NEWS_REFRESH_MS`, `MARKET_NEWS_REQUEST_TIMEOUT_MS`, `MARKET_NEWS_PER_SOURCE_LIMIT`, `MARKET_NEWS_DUPLICATE_SIMILARITY_THRESHOLD`, `MARKET_CONTEXT_REFRESH_MS`, and `MARKET_CONTEXT_REQUEST_TIMEOUT_MS` tune bounded behavior.
+- Market-index, news-fetch, portfolio-NAV, and insight-generation timestamps remain separate.
+- Index observations require the provider's daily granularity and exchange timezone, reject future/weekend observations, include the provider timestamp and exchange-local session date, and carry an explicit not-live marker. Expected market sessions exclude weekends and `MARKET_HOLIDAYS`; fetch time is not treated as observation time. No automatic exchange-holiday calendar is configured.
+- NAV freshness uses the oldest fund valuation in the portfolio and expected business-day lag, independently of the client-reported time when the portfolio data became available in the app. That timestamp is not the provider's observation time; the NAV valuation date is shown separately.
+- The index pulse combines daily direction only when the observations share the same exchange-local session date; otherwise the values remain separately timestamped.
+- News providers separately report reachability, fetch success, returned, normalized, validated, fresh-eligible, relevant, valid-but-irrelevant, rejection, and age-exclusion counts. Successful empty or all-stale responses are not marked as article ingestion.
+- `MARKET_NEWS_PER_SOURCE_LIMIT` defaults to two selected articles per publisher. Relevance remains the primary order; official regulatory sources receive a tie-breaking authority preference on policy items.
+- NAV lag is configurable through `PORTFOLIO_DATA_STALE_AFTER_BUSINESS_DAYS`; `MARKET_HOLIDAYS` supports comma-separated ISO dates. News freshness continues to use `MARKET_NEWS_STALE_AFTER_HOURS`.
 - AI insight cache keys include the market-news fetched timestamp.
 - Refresh requests remain explicit from the frontend.
-- Provider failures do not prevent portfolio-only AI context.
+- Partial provider failures are reported in provider status metadata; complete refresh failures can fall back to the last successful cache.

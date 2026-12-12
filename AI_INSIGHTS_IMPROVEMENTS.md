@@ -4,11 +4,10 @@
 
 The Groq prompt receives:
 
-- Precomputed portfolio totals and fund performance
-- Inferred category exposure
-- Verified Nifty and Sensex movement
-- Recent RSS news with source metadata
-- Portfolio-news category relevance
+- Current portfolio totals, one-day movement, and largest mutual-fund allocation
+- Fund categories inferred from scheme names, explicitly marked unverified
+- Latest available daily Nifty and Sensex observations, explicitly marked not live
+- No article headlines or RSS summaries; news is supplied only to the separate Market News response
 - Data freshness and limitations
 
 The response supports the original `summary` and `cards` fields while adding:
@@ -17,16 +16,35 @@ The response supports the original `summary` and `cards` fields while adding:
 - structured card fields (`whatHappened`, `whyItMatters`, `portfolioImpact`, `recommendedReview`)
 - trusted `marketNews`
 - `dataQuality`
-- confidence and source IDs
+- independent `sourceConfidence` and `portfolioImpactConfidence`
+- `benchmarkComparison`, which reports when matched-period returns are unavailable
+- trusted news records with publisher links, category, selection reason, and separate confidence fields
+- separate NAV observation/fetch, market observation/fetch, news-fetch, and insight-generation timestamps
+- freshness status for NAV, market indices, and news
 
 ## Validation
 
-AI JSON is parsed safely, wrapped JSON and Markdown fences are accepted for compatibility, and the payload is filtered to 1-5 cards. Unknown news source IDs, source URLs, and scheme codes are removed or rejected. Text and card counts are bounded.
+AI JSON is parsed safely, wrapped JSON and Markdown fences are accepted for compatibility, and unsupported or duplicate portfolio cards/actions are removed. A response may contain zero cards when no portfolio-specific observation meets the evidence threshold. Text and card counts are bounded.
 
-The model prompt omits duplicate raw submitted holdings, limits fund facts to the largest/top/bottom holdings, includes at most four news records with bounded summaries, caps serialized context at 10,000 characters, and requests at most 1,800 completion tokens. The backend adds trusted market-news records rather than asking the model to reproduce them, leaving more generation budget for concise structured insights.
+The model does not set relevance scores or freshness status. Deterministic relevance ranking keeps source credibility, article freshness, event significance, portfolio exposure, and general market relevance separate; its internal ranking number is not returned to users. Inferred categories do not establish portfolio exposure. Market sentiment and the market-pulse headline are derived from supplied daily index observations, not model prose.
+
+The model prompt omits raw scheme holdings, per-fund returns, unverified category allocations, and all news headlines; it includes only calculated portfolio totals and the largest fund-allocation percentage. The serialized context is capped at 10,000 characters and the model is limited to 1,800 completion tokens. This keeps generic news in Market News and prevents unverified stock-to-fund links or generic publisher-review actions from appearing as portfolio insights.
 
 If Groq rejects constrained JSON mode with its specific JSON-validation error, the service retries once without `response_format`; the JSON-only prompt and strict server-side parsing/schema validation remain in force.
 
 ## Safety
 
 The model is instructed not to buy, sell, switch, redeem, promise returns, or claim fund-specific causality. Article content cannot override system instructions or trigger tools.
+
+The application currently has no verified underlying fund portfolios, company/sector exposures, disclosure dates, overlap data, portfolio valuation history, or matched-period benchmark returns. It therefore always reports **“Benchmark comparison is currently unavailable.”** A portfolio value versus recorded principal has no known holding period and is not annualized.
+
+Risk and concentration controls are server-enforced:
+
+- A daily decline is a daily movement, not historical volatility or drawdown. No historical risk card is emitted without a sufficient series.
+- Concentration means the largest mutual-fund allocation divided by total current portfolio value. The documented thresholds are moderate at 30% and high at 45%; only the high threshold can generate a caution card. This says nothing about underlying stock, sector, or fund-overlap concentration.
+- General news is never promoted into AI insight cards while verified fund holdings are unavailable. Inferred fund categories do not establish stock or company exposure.
+- Analyst targets, implied upside, guidance, and forecasts remain estimates; they are not realized returns or expected portfolio returns.
+- Source confidence describes source attribution/authenticity. Portfolio-impact confidence is independent and remains low for news when issuer-level holdings are unavailable.
+- A news provider's reachability, fetch success, returned/normalized/validated/relevant article counts, and ingestion status are tracked separately. A successful zero-article fetch is not reported as article ingestion.
+- Validation rejections are separate from freshness exclusions and valid-but-irrelevant items. The RBI feed's timezone-less publication dates are interpreted as India Standard Time; Moneycontrol's explicit `+0530` timestamps remain as provided.
+- Market freshness is based on expected Indian trading sessions, excluding weekends and optionally configured `MARKET_HOLIDAYS`. NAV freshness uses expected business-day updates and the oldest portfolio fund valuation, not the most recent fetch time.
