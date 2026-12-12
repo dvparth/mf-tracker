@@ -12,11 +12,14 @@ import Chip from '@mui/material/Chip';
 import Skeleton from '@mui/material/Skeleton';
 import Stack from '@mui/material/Stack';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import HealthAndSafetyOutlinedIcon from '@mui/icons-material/HealthAndSafetyOutlined';
 import TipsAndUpdatesOutlinedIcon from '@mui/icons-material/TipsAndUpdatesOutlined';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import AddCircleOutlineIcon from '@mui/icons-material/AddCircleOutline';
+import Accordion from '@mui/material/Accordion';
+import AccordionDetails from '@mui/material/AccordionDetails';
+import AccordionSummary from '@mui/material/AccordionSummary';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { Suspense } from 'react';
 import BackToTop from './BackToTop';
 import { parseDMY, formatDMY, findNearestEntry, monthLabelShort, formatFundName, formatCurrency } from '../utils/formatters';
@@ -27,48 +30,64 @@ import InsightCard from './ui/InsightCard';
 import InfoTooltip from './ui/InfoTooltip';
 import { BACKEND_URL } from '../config/env';
 
-function getPortfolioHealth(rows, totals) {
+function getLargestFundAllocation(rows, totals) {
     const validRows = rows.filter((row) => Number.isFinite(row.marketValue) && row.marketValue > 0);
-    const largest = validRows[0];
+    const largest = validRows.slice().sort((a, b) => b.marketValue - a.marketValue)[0];
     const largestPct = largest && totals.marketValue ? (largest.marketValue / totals.marketValue) * 100 : 0;
-    const returnPct = totals.principal ? (totals.profit / totals.principal) * 100 : 0;
-    const fundCount = validRows.length;
-    let score = 55;
-    if (fundCount >= 4) score += 15;
-    if (fundCount >= 7) score += 8;
-    if (largestPct <= 30) score += 14;
-    else if (largestPct <= 40) score += 7;
-    else score -= 8;
-    if (returnPct > 0) score += 10;
-    if (returnPct < -5) score -= 12;
-    score = Math.max(0, Math.min(100, Math.round(score)));
-
-    const status = score >= 78 ? 'Healthy' : score >= 62 ? 'Balanced' : score >= 45 ? 'Needs attention' : 'High concentration';
-    const tone = score >= 78 ? 'success' : score >= 62 ? 'primary' : score >= 45 ? 'warning' : 'error';
-    const concentration = largestPct > 40 ? 'High' : largestPct > 30 ? 'Moderate' : 'Comfortable';
-    const diversification = fundCount >= 7 ? 'Broad' : fundCount >= 4 ? 'Good' : 'Limited';
-    const trend = returnPct >= 0 ? 'Positive' : 'Negative';
-
-    return { score, status, tone, largestPct, largest, concentration, diversification, trend, returnPct };
+    const concentration = largestPct >= 45 ? 'High'
+        : largestPct >= 30 ? 'Moderate' : 'Below reference';
+    const tone = largestPct >= 45 ? 'warning' : 'primary';
+    return { largestPct, largest, concentration, tone };
 }
 
-function buildTakeaways(rows, totals, health) {
+export function getPreviousNavMovement(rows) {
+    const rowsWithPreviousNav = rows.filter((row) => (
+        Number.isFinite(row.prevDelta)
+        && Number.isFinite(row.hist?.[0]?.marketValue)
+        && Boolean(row.hist?.[0]?.date)
+    ));
+    const previousDates = new Set(rowsWithPreviousNav.map((row) => row.hist[0].date));
+    const currentDates = new Set(rows.map((row) => row.latestDate).filter(Boolean));
+    const previousValue = rowsWithPreviousNav.reduce((sum, row) => sum + row.hist[0].marketValue, 0);
+    const hasComparableDates = rows.length > 0
+        && rowsWithPreviousNav.length === rows.length
+        && previousDates.size === 1
+        && currentDates.size === 1
+        && rows.every((row) => Boolean(row.latestDate));
+    const change = rowsWithPreviousNav.reduce((sum, row) => sum + row.prevDelta, 0);
+    const changePct = hasComparableDates && previousValue > 0
+        ? Math.round((change / previousValue) * 10_000) / 100
+        : null;
+
+    return {
+        prevDelta: change,
+        prevDeltaPct: changePct,
+        previousNavCount: rowsWithPreviousNav.length,
+        previousNavDate: hasComparableDates ? [...previousDates][0] : null,
+    };
+}
+
+function buildTakeaways(rows, totals, allocationSummary) {
     const takeaways = [];
     const rowsByProfit = rows.filter((row) => Number.isFinite(row.profit)).sort((a, b) => b.profit - a.profit);
     const best = rowsByProfit[0];
     const worst = rowsByProfit[rowsByProfit.length - 1];
-    if (Number.isFinite(totals.prevDelta)) {
+    if (totals.previousNavCount > 0) {
+        const period = totals.previousNavDate
+            ? `since the shared previous NAV date (${totals.previousNavDate})`
+            : 'across each fund’s previous available NAV; observation dates may differ';
         takeaways.push({
             tone: totals.prevDelta >= 0 ? 'positive' : 'caution',
-            title: totals.prevDelta >= 0 ? 'Portfolio moved up recently' : 'Portfolio moved down recently',
-            text: `${formatCurrency(Math.abs(totals.prevDelta))} ${totals.prevDelta >= 0 ? 'gain' : 'drop'} versus the previous available NAV.`
+            title: 'Aggregate NAV movement',
+            text: `${formatCurrency(totals.prevDelta)} net movement ${period}.`
         });
     }
-    if (health.largest) {
+    if (allocationSummary.largest) {
+        const highAllocation = allocationSummary.largestPct >= 45;
         takeaways.push({
-            tone: health.largestPct > 40 ? 'caution' : 'neutral',
-            title: health.largestPct > 40 ? 'One fund dominates your portfolio' : 'Largest fund weight is manageable',
-            text: `${formatFundName(health.largest.scheme_name)} is ${health.largestPct.toFixed(1)}% of your portfolio.`
+            tone: highAllocation ? 'caution' : 'neutral',
+            title: highAllocation ? 'One fund has a high allocation' : 'Largest fund allocation',
+            text: `${formatFundName(allocationSummary.largest.scheme_name)} is ${allocationSummary.largestPct.toFixed(1)}% of your portfolio.`
         });
     }
     if (best && worst && best.scheme_code !== worst.scheme_code) {
@@ -97,6 +116,7 @@ const SchemeAccordion = React.lazy(() => import('./SchemeAccordion'));
 
 export default function MFTracker({ user, demo = false }) {
     const [rows, setRows] = useState([]);
+    const [navFetchedAt, setNavFetchedAt] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     // Visible count for progressive rendering (declare with other hooks)
@@ -177,6 +197,7 @@ export default function MFTracker({ user, demo = false }) {
             const tracked = userHoldings.map(h => ({ scheme_code: h.scheme_code, principal: h.principal || 0, unit: h.unit || 0 }));
             if (!tracked.length) {
                 setRows([]);
+                setNavFetchedAt(null);
                 return;
             }
             // fetch through adapter(s) to keep MFTracker decoupled from API shape
@@ -242,6 +263,7 @@ export default function MFTracker({ user, demo = false }) {
                 };
             });
             setRows(processedResults);
+            setNavFetchedAt(new Date().toISOString());
         } catch (err) {
             setError(err.message || 'Failed to load');
         } finally {
@@ -287,6 +309,7 @@ export default function MFTracker({ user, demo = false }) {
                 acc.month3 += Number((r.months && r.months[2] && r.months[2].marketValue) || 0);
                 return acc;
             }, { principal: 0, marketValue: 0, profit: 0, prevDelta: 0, month1: 0, month2: 0, month3: 0 });
+            Object.assign(totals, getPreviousNavMovement(rowsWithMonths));
             const sortedRows = rowsWithMonths.slice().sort((a, b) => {
                 const av = Number.isFinite(a.marketValue) ? a.marketValue : -Infinity;
                 const bv = Number.isFinite(b.marketValue) ? b.marketValue : -Infinity;
@@ -297,9 +320,10 @@ export default function MFTracker({ user, demo = false }) {
                     currentValue: Number.isFinite(totals.marketValue) ? totals.marketValue : null,
                     investedAmount: Number.isFinite(totals.principal) ? totals.principal : null,
                     totalProfitLoss: Number.isFinite(totals.profit) ? totals.profit : null,
-                    oneDayChange: Number.isFinite(totals.prevDelta) ? totals.prevDelta : null,
-                    oneDayChangePct: totals.month1 ? (totals.prevDelta / totals.month1) : null,
+                    oneDayChange: totals.previousNavDate ? totals.prevDelta : null,
+                    oneDayChangePct: totals.prevDeltaPct,
                     latestDate,
+                    fetchedAt: navFetchedAt,
                 },
                 schemes: sortedRows.map((r) => ({
                     scheme_code: r.scheme_code,
@@ -310,7 +334,7 @@ export default function MFTracker({ user, demo = false }) {
                     marketValue: Number.isFinite(r.marketValue) ? r.marketValue : null,
                     profit: Number.isFinite(r.profit) ? r.profit : null,
                     oneDayChange: Number.isFinite(r.prevDelta) ? r.prevDelta : null,
-                    oneDayChangePct: (r.hist && r.hist[0] && Number.isFinite(r.hist[0].marketValue) && Number.isFinite(r.prevDelta)) ? (r.prevDelta / r.hist[0].marketValue) : null,
+                    oneDayChangePct: (r.hist && r.hist[0] && Number.isFinite(r.hist[0].marketValue) && r.hist[0].marketValue > 0 && Number.isFinite(r.prevDelta)) ? (r.prevDelta / r.hist[0].marketValue) * 100 : null,
                     latestDate: r.latestDate || null,
                 }))
             };
@@ -319,7 +343,7 @@ export default function MFTracker({ user, demo = false }) {
                 fetchAIInsight(portfolioState);
             }
         }
-    }, [loading, error, rows, demo]);
+    }, [loading, error, rows, navFetchedAt, demo]);
 
     // Schedule the expensive data fetch during idle time so the browser can
     // paint the initial UI faster. Falls back to a short timeout if
@@ -440,6 +464,7 @@ export default function MFTracker({ user, demo = false }) {
         acc.month3 += Number((r.months && r.months[2] && r.months[2].marketValue) || 0);
         return acc;
     }, { principal: 0, marketValue: 0, profit: 0, prevDelta: 0, month1: 0, month2: 0, month3: 0 });
+    Object.assign(totals, getPreviousNavMovement(rowsWithMonths));
 
     // sort rows by marketValue descending for display (null/invalid marketValues go last)
     const sortedRows = rowsWithMonths.slice().sort((a, b) => {
@@ -469,8 +494,8 @@ export default function MFTracker({ user, demo = false }) {
         label: formatFundName(row.scheme_name),
         value: row.marketValue
     }));
-    const health = getPortfolioHealth(sortedRows, totals);
-    const takeaways = buildTakeaways(sortedRows, totals, health);
+    const allocationSummary = getLargestFundAllocation(sortedRows, totals);
+    const takeaways = buildTakeaways(sortedRows, totals, allocationSummary);
 
 
 
@@ -491,7 +516,7 @@ export default function MFTracker({ user, demo = false }) {
                             {user?.name ? `${user.name}'s portfolio` : 'Portfolio dashboard'}
                         </Typography>
                         <Typography component="p" sx={{ color: 'text.secondary', fontWeight: 450, fontSize: { xs: 14, sm: 15.5 }, mt: 0.75, maxWidth: 660 }}>
-                            {demo ? 'A read-only sample built with real mutual fund NAV data. Sign in to add and edit your own funds.' : 'A calm view of allocation, movement, concentration, and fund-level signals.'}
+                            {demo ? 'A read-only sample built with real mutual fund NAV data. Sign in to add and edit your own funds.' : 'A calm view of fund allocation, NAV movement, and fund-level signals.'}
                         </Typography>
                     </Box>
                     <Box role="group" aria-label="dashboard controls" sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
@@ -521,7 +546,7 @@ export default function MFTracker({ user, demo = false }) {
                 </Suspense>
 
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '0.82fr 1.18fr' }, gap: 2, mb: 2 }}>
-                    <SectionCard title="Portfolio Health" eyebrow="At a glance" variant="tinted">
+                    <SectionCard title="Fund Allocation" eyebrow="At a glance" variant="tinted">
                         <Box sx={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: 2, alignItems: 'center' }}>
                             <Box sx={(theme) => ({
                                 width: 92,
@@ -529,28 +554,27 @@ export default function MFTracker({ user, demo = false }) {
                                 borderRadius: '50%',
                                 display: 'grid',
                                 placeItems: 'center',
-                                background: `conic-gradient(${theme.palette[health.tone].main} ${health.score * 3.6}deg, ${theme.palette.divider} 0deg)`,
+                                background: `conic-gradient(${theme.palette[allocationSummary.tone].main} ${Math.min(100, Math.max(0, allocationSummary.largestPct)) * 3.6}deg, ${theme.palette.divider} 0deg)`,
                                 boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.8)'
                             })}>
                                 <Box sx={{ width: 68, height: 68, borderRadius: '50%', bgcolor: '#fff', display: 'grid', placeItems: 'center', textAlign: 'center' }}>
                                     <Box>
-                                        <Typography sx={{ fontSize: 24, fontWeight: 760, lineHeight: 1 }}>{health.score}</Typography>
-                                        <Typography sx={{ fontSize: 10, color: 'text.secondary', fontWeight: 650 }}>score</Typography>
+                                        <Typography sx={{ fontSize: 21, fontWeight: 760, lineHeight: 1 }}>{allocationSummary.largestPct.toFixed(1)}%</Typography>
+                                        <Typography sx={{ fontSize: 10, color: 'text.secondary', fontWeight: 650 }}>allocation</Typography>
                                     </Box>
                                 </Box>
                             </Box>
                             <Box>
                                 <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.75, flexWrap: 'wrap' }}>
-                                    <HealthAndSafetyOutlinedIcon color={health.tone} fontSize="small" />
-                                    <Typography sx={{ fontSize: 18, fontWeight: 760 }}>{health.status}</Typography>
-                                    <InfoTooltip title="A simple guide based on diversification, concentration, and current return. It is not financial advice." ariaLabel="Portfolio health explanation" size={15} />
+                                    <Typography sx={{ fontSize: 18, fontWeight: 760 }}>Largest fund allocation</Typography>
+                                    <InfoTooltip title="The 30% and 45% reference points describe a single fund's share of current portfolio value. They do not measure diversification, underlying holdings, or fund overlap." ariaLabel="Fund allocation explanation" size={15} />
                                 </Stack>
                                 <Typography sx={{ color: 'text.secondary', fontSize: 13.5, lineHeight: 1.55 }}>
-                                    Diversification is <b>{health.diversification.toLowerCase()}</b>, concentration is <b>{health.concentration.toLowerCase()}</b>, and the return trend is <b>{health.trend.toLowerCase()}</b>.
+                                    {allocationSummary.largest ? `${formatFundName(allocationSummary.largest.scheme_name)} represents ${allocationSummary.largestPct.toFixed(1)}% of current portfolio value. ` : 'Fund allocation is unavailable. '}
+                                    This is a fund-allocation measure only; it does not establish diversification or underlying stock or sector exposure.
                                 </Typography>
                                 <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mt: 1.25 }}>
-                                    <Chip size="small" label={`${health.concentration} concentration`} sx={{ fontWeight: 650 }} />
-                                    <Chip size="small" label={`${health.diversification} diversification`} sx={{ fontWeight: 650 }} />
+                                    <Chip size="small" label={`${allocationSummary.concentration} fund allocation`} sx={{ fontWeight: 650 }} />
                                 </Box>
                             </Box>
                         </Box>
@@ -606,18 +630,6 @@ export default function MFTracker({ user, demo = false }) {
                             ) : (
                                 <>
                             <Typography sx={{ fontSize: 12, color: 'text.secondary', mt: -0.75, mb: 1.25 }}>AI-assisted observations based only on your portfolio data and available market context. Not financial advice.</Typography>
-                            {aiInsight?.context ? (
-                                <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 1.5 }}>
-                                    {aiInsight.context.factsIncluded ? <Chip size="small" label="Portfolio data checked" sx={{ fontWeight: 800 }} /> : null}
-                                    {aiInsight.context.marketContextIncluded ? <Chip size="small" color="primary" label="Market context included" sx={{ fontWeight: 800 }} /> : null}
-                                    {aiInsight.context.ruleBasedFallback ? <Chip size="small" color="warning" label="Rule-based fallback" sx={{ fontWeight: 800 }} /> : null}
-                                    {aiInsight.context.categoryInference ? (
-                                        <Tooltip title="Fund categories are inferred from fund names where exact category metadata is unavailable.">
-                                            <Chip size="small" label="Categories inferred" sx={{ fontWeight: 800 }} />
-                                        </Tooltip>
-                                    ) : null}
-                                </Box>
-                            ) : null}
 
                             {aiLoading && !aiInsight ? (
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.75 }}>
@@ -637,33 +649,77 @@ export default function MFTracker({ user, demo = false }) {
                                 </Alert>
                             ) : null}
 
-                            {aiInsight?.summary ? (
-                                <Typography sx={{ fontSize: { xs: 14.5, sm: 15.5 }, color: 'text.primary', lineHeight: 1.55, fontWeight: 620, mb: 1.35, maxWidth: 920 }}>{aiInsight.summary}</Typography>
-                            ) : null}
-
                             {aiInsight?.marketOverview ? (
                                 <Box sx={{ mb: 1.25, p: 1.25, borderRadius: 2, border: '1px solid', borderColor: 'divider', bgcolor: 'rgba(255,255,255,0.45)' }}>
                                     <Typography sx={{ fontSize: 11, fontWeight: 800, letterSpacing: '0.08em', color: 'text.secondary', textTransform: 'uppercase' }}>Market pulse</Typography>
-                                    <Typography sx={{ fontSize: 13.5, fontWeight: 750, mt: 0.35 }}>{aiInsight.marketOverview.headline}</Typography>
+                                    <Typography sx={{ fontSize: 13.5, fontWeight: 750, mt: 0.35 }}>Latest session: {aiInsight.marketOverview.headline}</Typography>
                                     <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mt: 0.75 }}>
-                                        <Chip size="small" label={`Mood: ${aiInsight.marketOverview.marketMood || 'neutral'}`} />
-                                        {aiInsight.marketOverview.asOf ? (
-                                            <Typography sx={{ fontSize: 11.5, color: 'text.secondary', alignSelf: 'center' }}>
-                                                Updated {new Date(aiInsight.marketOverview.asOf).toLocaleString('en-IN')}
+                                        <Chip size="small" label={`Session sentiment: ${aiInsight.marketOverview.marketMood || 'neutral'}`} />
+                                        {(aiInsight.marketOverview.indices || []).map((index) => (
+                                            <Chip
+                                                key={index.symbol || index.label}
+                                                size="small"
+                                                variant="outlined"
+                                                label={`${index.label}: ${index.latest !== null && index.latest !== undefined ? Number(index.latest).toLocaleString('en-IN') : '—'}${index.changePct !== null && index.changePct !== undefined ? ` (${Number(index.changePct) > 0 ? '+' : ''}${Number(index.changePct).toFixed(2)}%)` : ''}`}
+                                            />
+                                        ))}
+                                        {aiInsight.dataQuality?.freshness?.market ? (
+                                            <Chip
+                                                size="small"
+                                                color={aiInsight.dataQuality.freshness.market === 'stale' ? 'warning' : 'default'}
+                                                label={`Market data: ${aiInsight.marketOverview.observationStatus || aiInsight.dataQuality.freshness.market}`}
+                                            />
+                                        ) : null}
+                                        <Chip size="small" variant="outlined" label={aiInsight.marketOverview.isLive ? 'Live data' : 'Daily data · not live'} />
+                                    </Box>
+                                    <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mt: 0.7 }}>
+                                        {aiInsight.marketOverview.indices?.some((index) => index.sessionDate) ? (
+                                            <Typography sx={{ fontSize: 11, color: 'text.secondary' }}>
+                                                Latest available session: {aiInsight.marketOverview.indices.filter((index) => index.sessionDate).map((index) => `${index.label} ${index.sessionDate}${index.exchangeTimezone ? ` (${index.exchangeTimezone})` : ''}`).join(' · ')}
+                                            </Typography>
+                                        ) : aiInsight.marketOverview.marketDataAsOf ? (
+                                            <Typography sx={{ fontSize: 11, color: 'text.secondary' }}>
+                                                Latest available daily observation: {new Date(aiInsight.marketOverview.marketDataAsOf).toLocaleDateString('en-IN')}
+                                            </Typography>
+                                        ) : null}
+                                        {(aiInsight.marketOverview.lastObservedAt || aiInsight.marketOverview.marketDataAsOf) ? (
+                                            <Typography sx={{ fontSize: 11, color: 'text.secondary' }}>
+                                                Last observed {new Date(aiInsight.marketOverview.lastObservedAt || aiInsight.marketOverview.marketDataAsOf).toLocaleString('en-IN')}
+                                            </Typography>
+                                        ) : null}
+                                        {aiInsight.marketOverview.fetchedAt ? (
+                                            <Typography sx={{ fontSize: 11, color: 'text.secondary' }}>
+                                                · fetched {new Date(aiInsight.marketOverview.fetchedAt).toLocaleString('en-IN')} (separate from observation)
                                             </Typography>
                                         ) : null}
                                     </Box>
+                                    {aiInsight.benchmarkComparison?.message ? (
+                                        <Typography sx={{ fontSize: 11.5, color: 'text.secondary', mt: 0.65 }}>
+                                            {aiInsight.benchmarkComparison.message}
+                                        </Typography>
+                                    ) : null}
                                 </Box>
                             ) : null}
 
-                            {aiInsight?.dataQuality?.staleData || aiInsight?.dataQuality?.newsAsOf ? (
-                                <Typography sx={{ fontSize: 11.5, color: 'text.secondary', mb: 1 }}>
-                                    {aiInsight.dataQuality.staleData ? 'Stale-data caution: ' : 'Market update: '}
-                                    {aiInsight.dataQuality.newsAsOf
-                                        ? `news fetched ${new Date(aiInsight.dataQuality.newsAsOf).toLocaleString('en-IN')}`
-                                        : 'news freshness unavailable'}
-                                </Typography>
-                            ) : null}
+                            <Box sx={{ mb: 0.8 }}>
+                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', mb: 0.5 }}>
+                                    <Typography sx={{ fontSize: 13, fontWeight: 800 }}>What matters to your portfolio</Typography>
+                                    {aiInsight?.context?.ruleBasedFallback ? <Chip size="small" variant="outlined" label="Portfolio Snapshot" /> : null}
+                                </Box>
+                                {aiInsight?.summary ? (
+                                    <Typography sx={{ fontSize: { xs: 14.5, sm: 15.5 }, color: 'text.primary', lineHeight: 1.55, fontWeight: 620, mb: 1.1, maxWidth: 920 }}>{aiInsight.summary}</Typography>
+                                ) : null}
+                                {aiInsight?.dataQuality?.portfolioAsOf ? (
+                                    <Typography sx={{ fontSize: 11.5, color: 'text.secondary', mb: 0.8 }}>
+                                        Portfolio NAV as of {aiInsight.dataQuality.portfolioAsOf}
+                                    </Typography>
+                                ) : null}
+                                {aiInsight?.dataQuality?.freshness?.portfolio === 'stale' ? (
+                                    <Alert severity="warning" sx={{ mb: 1, py: 0.2, '& .MuiAlert-message': { fontSize: 12, lineHeight: 1.45 } }}>
+                                        NAV data is older than its expected business-day update window. Latest valuation: {aiInsight.dataQuality.portfolioAsOf || 'unavailable'}.
+                                    </Alert>
+                                ) : null}
+                            </Box>
 
                             {aiCards.length ? (
                                 <>
@@ -684,11 +740,14 @@ export default function MFTracker({ user, demo = false }) {
                                 ) : null}
                                 </>
                             ) : (!aiLoading && !aiError ? (
-                                <Typography sx={{ fontSize: 14, color: 'text.secondary' }}>AI insights are not available right now.</Typography>
+                                <Typography sx={{ fontSize: 13, color: 'text.secondary', mb: 0.8 }}>No high-confidence portfolio-specific insights were identified from currently available market developments.</Typography>
                             ) : null)}
                              {Array.isArray(aiInsight?.marketNews) && aiInsight.marketNews.length ? (
                                  <Box sx={{ mt: 1.25 }}>
-                                     <Typography sx={{ fontSize: 12, fontWeight: 800, mb: 0.65 }}>News sources</Typography>
+                                     <Typography sx={{ fontSize: 13, fontWeight: 800, mb: 0.25 }}>Market News</Typography>
+                                     <Typography sx={{ fontSize: 11.5, color: 'text.secondary', mb: 0.7 }}>
+                                         General financial coverage, not a portfolio recommendation. No verified fund holdings are available to establish company-level impact.
+                                     </Typography>
                                      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 0.75 }}>
                                          {aiInsight.marketNews.slice(0, 6).map((article) => (
                                              <Box component="a"
@@ -696,12 +755,31 @@ export default function MFTracker({ user, demo = false }) {
                                                  key={article.id}
                                                  target="_blank"
                                                  rel="noopener noreferrer"
-                                                 sx={{ textDecoration: 'none', color: 'inherit', p: 1, borderRadius: 1.5, border: '1px solid', borderColor: 'divider', '&:hover': { borderColor: 'primary.main' } }}
+                                                 aria-label={`${article.title} — ${article.sourceName}`}
+                                                 sx={{ minWidth: 0, overflowWrap: 'anywhere', textDecoration: 'none', color: 'inherit', p: 1, borderRadius: 1.5, border: '1px solid', borderColor: 'divider', '&:hover': { borderColor: 'primary.main' } }}
                                              >
                                                  <Typography sx={{ fontSize: 12.5, fontWeight: 760, color: 'text.primary', lineHeight: 1.35 }}>{article.title}</Typography>
                                                  <Typography sx={{ fontSize: 11.5, color: 'text.secondary', mt: 0.35 }}>
-                                                     {article.sourceName} · {article.publishedAt ? new Date(article.publishedAt).toLocaleString('en-IN') : 'Publication date unavailable'}
+                                                     {article.sourceName} · {article.publishedAt ? `published ${new Date(article.publishedAt).toLocaleString('en-IN')}` : 'Publication date unavailable'}
                                                  </Typography>
+                                                 <Typography sx={{ fontSize: 10.8, color: 'text.secondary', mt: 0.25 }}>
+                                                     {article.category || 'Market'} · {article.eventLabel || 'Market news'} · source confidence {article.sourceConfidence || 'not assessed'}
+                                                 </Typography>
+                                                 {article.relevanceLevel === 'indirect' ? (
+                                                     <Typography sx={{ fontSize: 10.8, color: 'text.secondary', mt: 0.25 }}>
+                                                         Indirect category context · portfolio-impact confidence {article.portfolioImpactConfidence || 'low'}
+                                                     </Typography>
+                                                 ) : null}
+                                                 {article.eventType === 'analyst-price-target' ? (
+                                                     <Typography sx={{ fontSize: 10.8, color: 'text.secondary', mt: 0.25 }}>
+                                                         Analyst target is an estimate, not a realized stock return or expected portfolio return.
+                                                     </Typography>
+                                                 ) : null}
+                                                 {Array.isArray(article.sources) && article.sources.length > 1 ? (
+                                                     <Typography sx={{ fontSize: 10.8, color: 'text.secondary', mt: 0.25 }}>
+                                                         Also reported by {article.sources.filter((source) => source.sourceUrl !== article.sourceUrl).map((source) => source.sourceName).join(', ')}
+                                                     </Typography>
+                                                 ) : null}
                                              </Box>
                                          ))}
                                      </Box>
@@ -711,6 +789,59 @@ export default function MFTracker({ user, demo = false }) {
                                      <Typography sx={{ fontSize: 12, color: 'text.secondary', mt: 1 }}>No recent verified market news is available; portfolio-only analysis is shown.</Typography>
                                  ) : null
                              )}
+                            {aiInsight?.dataQuality ? (
+                                <Accordion
+                                    disableGutters
+                                    elevation={0}
+                                    sx={{ mt: 1.1, border: '1px solid', borderColor: 'divider', borderRadius: '12px !important', '&:before': { display: 'none' } }}
+                                >
+                                    <AccordionSummary expandIcon={<ExpandMoreIcon />} aria-controls="data-quality-content" id="data-quality-header" sx={{ minHeight: 42, '& .MuiAccordionSummary-content': { my: 0.8 } }}>
+                                        <Typography sx={{ fontSize: 12.5, fontWeight: 760 }}>Data quality details</Typography>
+                                    </AccordionSummary>
+                                    <AccordionDetails id="data-quality-content" sx={{ pt: 0, px: 1.5, pb: 1.5 }}>
+                                        <Box sx={{ display: 'flex', gap: 0.65, flexWrap: 'wrap', mb: 0.8 }}>
+                                            {aiInsight.dataQuality.freshness?.portfolio ? <Chip size="small" label={`NAV observation: ${aiInsight.dataQuality.freshnessDetails?.portfolioObservation || aiInsight.dataQuality.freshness.portfolio}`} /> : null}
+                                            {aiInsight.dataQuality.portfolioAsOf ? <Chip size="small" variant="outlined" label={`Latest portfolio valuation: ${aiInsight.dataQuality.portfolioAsOf}`} /> : null}
+                                            {aiInsight.dataQuality.freshnessDetails?.oldestPortfolioValuationDate ? <Chip size="small" variant="outlined" label={`Oldest fund valuation: ${aiInsight.dataQuality.freshnessDetails.oldestPortfolioValuationDate}`} /> : null}
+                                            {aiInsight.dataQuality.portfolioFetchedAt ? <Chip size="small" variant="outlined" label={`NAV data received by app ${new Date(aiInsight.dataQuality.portfolioFetchedAt).toLocaleString('en-IN')}`} /> : null}
+                                            {aiInsight.dataQuality.freshness?.news ? <Chip size="small" label={`News cache: ${aiInsight.dataQuality.freshness.news}`} /> : null}
+                                            {aiInsight.dataQuality.newsFetchedAt ? <Chip size="small" variant="outlined" label={`News fetched ${new Date(aiInsight.dataQuality.newsFetchedAt).toLocaleString('en-IN')}`} /> : null}
+                                            {aiInsight.dataQuality.generatedAt ? <Chip size="small" variant="outlined" label={`Insight generated ${new Date(aiInsight.dataQuality.generatedAt).toLocaleString('en-IN')}`} /> : null}
+                                        </Box>
+                                        {aiInsight.dataQuality.freshnessDetails?.marketLastObservedAt ? (
+                                            <Typography sx={{ fontSize: 11.5, color: 'text.secondary', mb: 0.45 }}>
+                                                Market last observed {new Date(aiInsight.dataQuality.freshnessDetails.marketLastObservedAt).toLocaleString('en-IN')}; fetched {aiInsight.dataQuality.marketDataFetchedAt ? new Date(aiInsight.dataQuality.marketDataFetchedAt).toLocaleString('en-IN') : 'unknown'}.
+                                            </Typography>
+                                        ) : null}
+                                        {aiInsight.dataQuality.freshnessDetails?.portfolioObservation === 'delayed' ? (
+                                            <Typography sx={{ fontSize: 11.5, color: 'warning.dark', mb: 0.45 }}>NAV observations are delayed by one or more expected business-day updates. Recent fetch time does not make an older NAV current.</Typography>
+                                        ) : null}
+                                        {aiInsight.dataQuality.staleData || aiInsight.dataQuality.sourceFailureCount > 0 || aiInsight.dataQuality.limitations?.length ? (
+                                            <Alert severity={aiInsight.dataQuality.staleData || aiInsight.dataQuality.sourceFailureCount > 0 ? 'warning' : 'info'} sx={{ py: 0.25, '& .MuiAlert-message': { fontSize: 11.5, lineHeight: 1.45 } }}>
+                                                {(aiInsight.dataQuality.limitations || []).join(' ')}
+                                            </Alert>
+                                        ) : null}
+                                        {aiInsight.dataQuality.newsProviderStatuses?.length ? (
+                                            <Box sx={{ display: 'grid', gap: 0.45, mt: 0.8 }}>
+                                                {aiInsight.dataQuality.newsProviderStatuses.map((source) => {
+                                                    const rejectionReasons = Object.entries(source.rejectionReasons || {}).map(([reason, count]) => `${reason}: ${count}`).join(', ');
+                                                    const exclusionReasons = Object.entries(source.exclusionReasons || {}).map(([reason, count]) => `${reason}: ${count}`).join(', ');
+                                                    return (
+                                                        <Typography key={source.id || source.sourceName} sx={{ fontSize: 11, color: 'text.secondary', overflowWrap: 'anywhere' }}>
+                                                            {source.sourceName}: {source.providerReachable ? 'reachable' : 'unreachable'} / {source.fetchStatus}; {source.articlesReturned} returned, {source.normalizedArticles} normalized, {source.validatedArticles} validated, {source.freshEligibleArticles} fresh-eligible, {source.relevantArticles} relevant, {source.validButIrrelevantArticles} valid but irrelevant.
+                                                            {rejectionReasons ? ` Rejected: ${rejectionReasons}.` : ''}
+                                                            {exclusionReasons ? ` Excluded: ${exclusionReasons}.` : ''}
+                                                            {source.lastSuccessfulFetchAt ? ` Last successful fetch: ${new Date(source.lastSuccessfulFetchAt).toLocaleString('en-IN')}.` : ''}
+                                                            {source.fetchStatus === 'failed' && source.lastAttemptAt ? ` Last attempt: ${new Date(source.lastAttemptAt).toLocaleString('en-IN')}.` : ''}
+                                                            {source.error ? ` Failure: ${source.error}.` : ''}
+                                                        </Typography>
+                                                    );
+                                                })}
+                                            </Box>
+                                        ) : null}
+                                    </AccordionDetails>
+                                </Accordion>
+                            ) : null}
                                 </>
                             )}
                     </SectionCard>

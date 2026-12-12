@@ -392,29 +392,20 @@ Authentication:
 
 Provider:
 
-- GitHub Models API.
-- Endpoint: `https://models.github.ai/inference/chat/completions`.
-- Requires `GITHUB_TOKEN`.
-- Defaults to model `openai/gpt-4.1`.
-
-Allowed model ids:
-
-- `openai/gpt-4.1`
-- `openai/gpt-4.1-mini`
-- `openai/gpt-4o`
-- `openai/gpt-4o-mini`
+- Groq chat completions API.
+- Endpoint: `https://api.groq.com/openai/v1/chat/completions`.
+- Requires `GROQ_API_KEY`; `GROQ_API_KEY_ALTERNATE` is an optional fallback.
+- Defaults to model `openai/gpt-oss-20b`; `GROQ_MODEL` overrides it.
 
 AI request context includes:
 
 - Portfolio totals.
-- Fund-level scheme data.
-- Derived facts.
-- Inferred category exposure.
-- Largest holdings.
-- Top performers.
-- Weakest performers.
-- Concentration details.
+- Derived portfolio facts and concentration details.
 - Broad market context when available.
+- A bounded set of trusted, high-confidence macro headlines.
+- Data availability, freshness, and limitations.
+
+The prompt excludes raw holdings, unverified category allocations, article summaries, and general/company headlines. AI insight evidence is separate from Market News display ranking.
 
 AI response schema:
 
@@ -423,13 +414,32 @@ AI response schema:
   "summary": "Short overall portfolio summary",
   "cards": [
     {
-      "type": "performance|concentration|risk|watchpoint",
+      "type": "performance|concentration|macro",
       "title": "Short card title",
       "severity": "positive|neutral|caution",
       "message": "Plain-English explanation",
-      "relatedSchemes": [123456]
+      "whatHappened": "Evidence-backed explanation",
+      "whyItMatters": "Evidence-backed significance",
+      "portfolioImpact": "Conditional portfolio context",
+      "recommendedReview": "Neutral review action",
+      "relatedSchemes": [123456],
+      "sourceIds": []
     }
-  ]
+  ],
+  "marketOverview": {},
+  "marketNews": [
+    {
+      "title": "Plain-text headline",
+      "eventLabel": "Plain-text event label",
+      "sourceUrl": "https://..."
+    }
+  ],
+  "dataQuality": {},
+  "benchmarkComparison": {},
+  "provider": "groq",
+  "model": "openai/gpt-oss-20b",
+  "portfolioHash": "hashed-portfolio-reference",
+  "context": {}
 }
 ```
 
@@ -439,9 +449,12 @@ Important behavior:
 
 - AI insight responses are cached in-memory by portfolio hash and date.
 - `refresh: true` bypasses the cache.
-- If `GITHUB_TOKEN` is missing, the endpoint returns 503 with a user-safe unavailable message.
+- If neither Groq key is configured, the endpoint returns 503 with a user-safe unavailable message.
+- The primary key is tried first. The alternate key is tried only when the primary request fails.
 - The model is instructed not to provide buy/sell/switch/redeem/add-money recommendations.
 - The model is instructed not to invent news, benchmarks, categories, or causes.
+- Macro cards require approved policy/regulatory/liquidity/inflation/rates/debt/fund-flow/market-structure evidence. Weak opinions, rankings, dividends, commodity commentary, and company-specific stories are rejected.
+- API article fields are HTML-free. `sourceUrl` and `sources[].sourceUrl` are canonical trusted HTTPS URLs.
 - The frontend currently posts AI insight requests without a CSRF token because the endpoint is authenticated and non-persistent. If the endpoint ever stores user-visible data or mutates state, add CSRF.
 - The backend sanitizes the submitted portfolio snapshot before prompt construction. Maximum submitted schemes for AI insight is 50.
 
@@ -842,8 +855,9 @@ Optional:
 - `GOOGLE_CALLBACK`
 - `RAPIDAPI_KEY`
 - `RAPIDAPI_HOST`
-- `GITHUB_TOKEN`
-- `GITHUB_MODEL`
+- `GROQ_API_KEY`
+- `GROQ_API_KEY_ALTERNATE`
+- `GROQ_MODEL`
 - `PORT`
 - `NODE_ENV`
 
@@ -1047,20 +1061,19 @@ Important user-facing error behavior:
 
 These are not necessarily bugs, but they matter during future work.
 
-1. The README says the frontend is built with Create React App, but the current frontend is Vite.
-2. Some rendered source text contains mojibake for the rupee symbol in a few files, likely encoding-related.
-3. The AI insight endpoint is authenticated but does not require CSRF because it is a data-generation POST rather than a persisted mutation.
-4. AI insight cache is in-memory only and resets when the backend restarts.
-5. Portfolio health scoring is heuristic and frontend-only.
-6. Category inference is based on fund names, not official fund metadata.
-7. Historical portfolio value is estimated using current units and past NAV, not transaction history.
-8. The backend exits immediately if `MONGO_URI` is missing.
-9. The app depends on external APIs: mfapi, optional RapidAPI, optional Yahoo Finance chart API, optional GitHub Models.
-10. The backend has no automated test coverage in the current repo.
-11. `MFTracker.jsx` duplicates some portfolio derivation for AI payload construction and render-time display. Keep these aligned.
-12. `HoldingForm.jsx` has some redundant local parsing variables in the edit branch; backend validation is still the source of truth.
-13. NAV request deduplication caches promises in memory on both frontend and backend. Failed mfapi requests are evicted, but successful entries live for the current process/session.
-14. Backend request logging in `backend/server.js` logs every request path. That is useful for hosted debugging but can be noisy.
+1. Some rendered source text contains mojibake for the rupee symbol in a few files, likely encoding-related.
+2. The AI insight endpoint is authenticated but does not require CSRF because it is a data-generation POST rather than a persisted mutation.
+3. AI insight cache is in-memory only and resets when the backend restarts.
+4. Portfolio health scoring is heuristic and frontend-only.
+5. Category inference is based on fund names, not official fund metadata.
+6. Historical portfolio value is estimated using current units and past NAV, not transaction history.
+7. The backend exits immediately if `MONGO_URI` is missing.
+8. The app depends on external APIs: mfapi, optional RapidAPI, optional Yahoo Finance chart API, and optional Groq.
+9. The backend has an automated Node test suite covering insight safeguards, market-news validation/ranking, and security behavior.
+10. `MFTracker.jsx` duplicates some portfolio derivation for AI payload construction and render-time display. Keep these aligned.
+11. `HoldingForm.jsx` has some redundant local parsing variables in the edit branch; backend validation is still the source of truth.
+12. NAV request deduplication caches promises in memory on both frontend and backend. Failed mfapi requests are evicted, but successful entries live for the current process/session.
+13. Backend request logging in `backend/server.js` logs every request path. That is useful for hosted debugging but can be noisy.
 
 ## Where To Change Common Things
 
@@ -1201,7 +1214,7 @@ Google login
   -> backend fetches NAV history by scheme code
   -> frontend computes value, return, movement, allocation
   -> backend optionally enriches the portfolio with facts and market context
-  -> GitHub Models returns plain-English insight cards
+  -> Groq returns plain-English insight cards
   -> frontend displays a private dashboard
 ```
 

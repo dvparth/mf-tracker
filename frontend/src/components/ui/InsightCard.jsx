@@ -3,6 +3,7 @@ import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
 import Collapse from '@mui/material/Collapse';
+import Link from '@mui/material/Link';
 import Typography from '@mui/material/Typography';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
@@ -21,8 +22,15 @@ const typeLabel = {
     concentration: 'Concentration',
     risk: 'Risk',
     marketNews: 'Market News',
+    macro: 'Macro context',
     action: 'Review',
     watchpoint: 'Watchpoint'
+};
+
+const relevanceLabel = {
+    direct: 'Direct portfolio fact',
+    indirect: 'Possible indirect link',
+    general: 'General market context'
 };
 
 export default function InsightCard({ card, relatedNames = [] }) {
@@ -34,10 +42,15 @@ export default function InsightCard({ card, relatedNames = [] }) {
     const whyItMatters = card?.whyItMatters || '';
     const portfolioImpact = card?.portfolioImpact || '';
     const recommendedReview = card?.recommendedReview || '';
+    const limitations = Array.isArray(card?.limitations) ? card.limitations : [];
     const combinedMessage = [card?.whatHappened, whyItMatters, portfolioImpact, recommendedReview]
         .filter(Boolean).join(' ') || message;
-    const shortMessage = combinedMessage.length > 96 ? `${combinedMessage.slice(0, 94).trim()}...` : combinedMessage;
-    const hasMore = combinedMessage.length > 96 || relatedNames.length > 0 || Boolean(recommendedReview);
+    const visibleImpact = portfolioImpact || message || combinedMessage;
+    const shortMessage = visibleImpact.length > 112 ? `${visibleImpact.slice(0, 109).trim()}...` : visibleImpact;
+    const evidence = Array.isArray(card?.evidence) ? card.evidence : [];
+    const hasMore = combinedMessage.length > 112 || relatedNames.length > 0
+        || Boolean(whyItMatters) || evidence.length > 0 || Boolean(card?.evidenceSummary)
+        || (Array.isArray(card?.limitations) && card.limitations.length > 0);
 
     return (
         <Box sx={(theme) => ({
@@ -68,13 +81,30 @@ export default function InsightCard({ card, relatedNames = [] }) {
                 </Box>
                 <Box sx={{ minWidth: 0, flex: 1 }}>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1, alignItems: 'center', mb: 0.55 }}>
-                        <Typography sx={{ color: 'text.primary', fontSize: 14.5, fontWeight: 760, lineHeight: 1.25 }}>{card.title}</Typography>
+                        <Box sx={{ minWidth: 0 }}>
+                            <Typography sx={{ color: 'text.primary', fontSize: 14.5, fontWeight: 760, lineHeight: 1.25 }}>{card.title}</Typography>
+                            {card.relevanceLevel ? (
+                                <Chip
+                                    size="small"
+                                    label={relevanceLabel[card.relevanceLevel] || relevanceLabel.general}
+                                    title={card.relevanceReason || ''}
+                                    sx={{ mt: 0.5, height: 20, fontSize: 9.5, fontWeight: 700 }}
+                                />
+                            ) : null}
+                        </Box>
                         <Chip label={typeLabel[card.type] || card.type || 'Insight'} size="small" sx={{ height: 21, fontSize: 10, fontWeight: 700, flexShrink: 0, bgcolor: 'rgba(255,255,255,0.7)' }} />
                     </Box>
-                    <Typography sx={{ color: 'text.secondary', fontSize: 12.8, lineHeight: 1.5 }}>{expanded ? message : shortMessage}</Typography>
+                    {!expanded ? (
+                        <Typography sx={{ color: 'text.secondary', fontSize: 12.8, lineHeight: 1.5 }}>{shortMessage}</Typography>
+                    ) : null}
+                    {!expanded && recommendedReview ? (
+                        <Typography sx={{ color: 'text.secondary', fontSize: 11.8, lineHeight: 1.45, mt: 0.55 }}>
+                            <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>Review next:</Box> {recommendedReview}
+                        </Typography>
+                    ) : null}
                     <Collapse in={expanded} timeout="auto" unmountOnExit>
                         <Box sx={(theme) => ({ mt: 1, pt: 1, borderTop: `1px solid ${alpha(theme.palette.divider, 0.72)}` })}>
-                            {card?.whatHappened ? (
+                            {card?.whatHappened && card?.type !== 'macro' ? (
                                 <Typography sx={{ color: 'text.secondary', fontSize: 12, mb: 0.75 }}>
                                     <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>What happened:</Box> {card.whatHappened}
                                 </Typography>
@@ -86,7 +116,7 @@ export default function InsightCard({ card, relatedNames = [] }) {
                             ) : null}
                             {portfolioImpact ? (
                                 <Typography sx={{ color: 'text.secondary', fontSize: 12, mb: 0.75 }}>
-                                    <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>Portfolio impact:</Box> {portfolioImpact}
+                                    <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>Potential relevance:</Box> {portfolioImpact}
                                 </Typography>
                             ) : null}
                             {recommendedReview ? (
@@ -99,8 +129,59 @@ export default function InsightCard({ card, relatedNames = [] }) {
                                     Related funds: <Box component="span" sx={{ color: 'text.primary', fontWeight: 700 }}>{relatedNames.join(', ')}</Box>
                                 </Typography>
                             ) : null}
-                            <Typography sx={{ color: 'text.secondary', fontSize: 12, mt: relatedNames.length ? 0.75 : 0 }}>
-                                Confidence: Data-based observation. Review this with your own risk profile before acting.
+                            {card?.relevanceReason && card?.type !== 'macro' ? (
+                                <Typography sx={{ color: 'text.secondary', fontSize: 12, mt: relatedNames.length ? 0.75 : 0 }}>
+                                    Relevance: {card.relevanceReason}
+                                </Typography>
+                            ) : null}
+                            {limitations.length ? (
+                                <Typography sx={{ color: 'text.secondary', fontSize: 12, mt: 0.4 }}>
+                                    <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>{limitations.length === 1 ? 'Limitation:' : 'Limitations:'}</Box> {limitations.join(' ')}
+                                </Typography>
+                            ) : null}
+                            {evidence.length ? (
+                                <Box sx={{ mt: 0.75 }}>
+                                    <Typography sx={{ color: 'text.primary', fontSize: 12, fontWeight: 800, mb: 0.35 }}>Evidence</Typography>
+                                    {evidence.map((item) => (
+                                        <Box key={item.id} sx={{ mb: 0.45 }}>
+                                            <Link href={item.sourceUrl} target="_blank" rel="noopener noreferrer" underline="hover" sx={{ display: 'block', fontSize: 12 }}>
+                                                {item.title}
+                                            </Link>
+                                            <Typography sx={{ color: 'text.secondary', fontSize: 10.8 }}>
+                                                Source: {item.sourceName} · Published: {item.publishedAt
+                                                    ? new Date(item.publishedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+                                                    : 'date unavailable'} · Topic: {item.topic || card.title}
+                                            </Typography>
+                                            {Array.isArray(item.sources) && item.sources.length > 1 ? (
+                                                <Typography sx={{ color: 'text.secondary', fontSize: 10.8 }}>
+                                                    Also reported by {item.sources.filter((source) => source.sourceUrl !== item.sourceUrl).map((source) => (
+                                                        <Link key={source.sourceUrl} href={source.sourceUrl} target="_blank" rel="noopener noreferrer" underline="hover" sx={{ mr: 0.5 }}>
+                                                            {source.sourceName}
+                                                        </Link>
+                                                    ))}
+                                                </Typography>
+                                            ) : null}
+                                        </Box>
+                                    ))}
+                                    {card?.evidenceSummary ? (
+                                        <Typography sx={{ color: 'text.secondary', fontSize: 11.5, mt: 0.35 }}>
+                                            Summary: {card.evidenceSummary}
+                                        </Typography>
+                                    ) : null}
+                                </Box>
+                            ) : null}
+                            {!evidence.length && card?.evidenceSummary ? (
+                                <Typography sx={{ color: 'text.secondary', fontSize: 12, mt: 0.6 }}>
+                                    <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>Evidence:</Box> {card.evidenceSummary}
+                                </Typography>
+                            ) : null}
+                            <Typography sx={{ color: 'text.secondary', fontSize: 12, mt: relatedNames.length || evidence.length ? 0.75 : 0 }}>
+                                <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>Source confidence: {card?.sourceConfidence || 'not assessed'}.</Box>{' '}
+                                {card?.sourceConfidenceReason || 'Source authenticity has not been assessed.'}
+                            </Typography>
+                            <Typography sx={{ color: 'text.secondary', fontSize: 12, mt: 0.4 }}>
+                                <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>Portfolio-impact confidence: {card?.portfolioImpactConfidence || 'not assessed'}.</Box>{' '}
+                                {card?.portfolioImpactConfidenceReason || 'Portfolio impact has not been established.'}
                             </Typography>
                         </Box>
                     </Collapse>
