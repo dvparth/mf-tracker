@@ -2,17 +2,18 @@ const express = require('express');
 const router = express.Router();
 const User = require('../models/User');
 const { requireAuth } = require('../middleware/authMiddleware');
-const { requireCsrf } = require('../middleware/csrf');
+const { requireCsrf, requireTrustedOrigin } = require('../middleware/csrf');
 
 const MAX_HOLDINGS_PER_REQUEST = 25;
 const MAX_HOLDINGS_PER_USER = 100;
 const MAX_AMOUNT = 1_000_000_000_000;
 const MAX_UNITS = 1_000_000_000;
+const MAX_SCHEME_CODE = 999999999999;
 
 function parsePositiveInteger(value, fieldName) {
     const parsed = Number(value);
-    if (!Number.isInteger(parsed) || parsed <= 0) {
-        const error = new Error(`${fieldName} must be a positive integer`);
+    if (!Number.isInteger(parsed) || parsed <= 0 || parsed > MAX_SCHEME_CODE) {
+        const error = new Error(`${fieldName} must be a positive integer no greater than ${MAX_SCHEME_CODE}`);
         error.status = 400;
         throw error;
     }
@@ -64,11 +65,12 @@ router.get('/', requireAuth, async (req, res) => {
 });
 
 // Merge/add holdings for the logged-in user. Accepts either a single holding or an array.
-router.post('/', requireAuth, requireCsrf, async (req, res) => {
+router.post('/', requireAuth, requireTrustedOrigin, requireCsrf, async (req, res) => {
     try {
         let { holdings } = req.body;
         if (!holdings) return res.status(400).json({ error: 'holdings required' });
         if (!Array.isArray(holdings)) holdings = [holdings];
+        if (holdings.length === 0) return res.status(400).json({ error: 'holdings must not be empty' });
         if (holdings.length > MAX_HOLDINGS_PER_REQUEST) {
             return res.status(400).json({ error: `Maximum ${MAX_HOLDINGS_PER_REQUEST} holdings per request.` });
         }
@@ -77,28 +79,39 @@ router.post('/', requireAuth, requireCsrf, async (req, res) => {
         // Ensure user exists (create if missing)
         await User.updateOne({ googleId: req.user.id }, { $setOnInsert: { googleId: req.user.id, email: req.user.email, name: req.user.name } }, { upsert: true });
         const existingUser = await User.findOne({ googleId: req.user.id }).lean();
+        const uniqueHoldings = Array.from(
+            normalizedHoldings.reduce((byCode, holding) => {
+                byCode.set(holding.scheme_code, holding);
+                return byCode;
+            }, new Map()).values()
+        );
         const existingCodes = new Set((existingUser?.holdings || []).map((h) => Number(h.scheme_code)));
-        const newCodes = new Set(normalizedHoldings.map((h) => h.scheme_code).filter((code) => !existingCodes.has(code)));
+        const newCodes = new Set(uniqueHoldings.map((h) => h.scheme_code).filter((code) => !existingCodes.has(code)));
         if ((existingCodes.size + newCodes.size) > MAX_HOLDINGS_PER_USER) {
             return res.status(400).json({ error: `Maximum ${MAX_HOLDINGS_PER_USER} funds can be tracked.` });
         }
-
-        // For each holding, try to update an existing array element; if not present, push a new entry
-        for (const h of normalizedHoldings) {
+        // Update existing holdings first, then atomically push only if the code is absent
+        // and the array is below the per-user limit.
+        for (const h of uniqueHoldings) {
             const code = h.scheme_code;
             const principal = h.principal;
             const unit = h.unit;
-            // Try updating existing array element
             const updateRes = await User.updateOne(
                 { googleId: req.user.id, 'holdings.scheme_code': code },
                 { $set: { 'holdings.$.principal': principal, 'holdings.$.unit': unit } }
             );
-            // If no existing holding matched, push a new one
             if (!updateRes.matchedCount || updateRes.matchedCount === 0) {
-                await User.updateOne(
-                    { googleId: req.user.id },
+                const insertRes = await User.updateOne(
+                    {
+                        googleId: req.user.id,
+                        'holdings.scheme_code': { $ne: code },
+                        $expr: { $lt: [{ $size: { $ifNull: ['$holdings', []] } }, MAX_HOLDINGS_PER_USER] }
+                    },
                     { $push: { holdings: { scheme_code: code, principal, unit, addedAt: new Date() } } }
                 );
+                if (!insertRes.modifiedCount) {
+                    return res.status(400).json({ error: `Maximum ${MAX_HOLDINGS_PER_USER} funds can be tracked or the scheme already exists.` });
+                }
             }
         }
 
@@ -110,7 +123,7 @@ router.post('/', requireAuth, requireCsrf, async (req, res) => {
 });
 
 // Update a single holding by scheme_code
-router.put('/:scheme_code', requireAuth, requireCsrf, async (req, res) => {
+router.put('/:scheme_code', requireAuth, requireTrustedOrigin, requireCsrf, async (req, res) => {
     try {
         const code = parsePositiveInteger(req.params.scheme_code, 'scheme_code');
         const { principal, unit } = req.body;
@@ -121,23 +134,27 @@ router.put('/:scheme_code', requireAuth, requireCsrf, async (req, res) => {
         const principalNum = principal !== undefined ? parseBoundedNumber(principal, 'principal', MAX_AMOUNT) : undefined;
         const unitNum = unit !== undefined ? parseBoundedNumber(unit, 'unit', MAX_UNITS) : undefined;
 
-        // Try to update existing holding
         const updateRes = await User.updateOne(
             { googleId: req.user.id, 'holdings.scheme_code': code },
             { $set: Object.assign({}, principalNum !== undefined ? { 'holdings.$.principal': principalNum } : {}, unitNum !== undefined ? { 'holdings.$.unit': unitNum } : {}) }
         );
-
-        // If no existing holding matched, push a new one (create user if missing)
         if (!updateRes.matchedCount || updateRes.matchedCount === 0) {
-            const existingUser = await User.findOne({ googleId: req.user.id }).lean();
-            if ((existingUser?.holdings || []).length >= MAX_HOLDINGS_PER_USER) {
-                return res.status(400).json({ error: `Maximum ${MAX_HOLDINGS_PER_USER} funds can be tracked.` });
-            }
             await User.updateOne(
                 { googleId: req.user.id },
-                { $setOnInsert: { googleId: req.user.id, email: req.user.email, name: req.user.name }, $push: { holdings: { scheme_code: code, principal: principalNum || 0, unit: unitNum || 0, addedAt: new Date() } } },
+                { $setOnInsert: { googleId: req.user.id, email: req.user.email, name: req.user.name } },
                 { upsert: true }
             );
+            const insertRes = await User.updateOne(
+                {
+                    googleId: req.user.id,
+                    'holdings.scheme_code': { $ne: code },
+                    $expr: { $lt: [{ $size: { $ifNull: ['$holdings', []] } }, MAX_HOLDINGS_PER_USER] }
+                },
+                { $push: { holdings: { scheme_code: code, principal: principalNum || 0, unit: unitNum || 0, addedAt: new Date() } } }
+            );
+            if (!insertRes.modifiedCount) {
+                return res.status(400).json({ error: `Maximum ${MAX_HOLDINGS_PER_USER} funds can be tracked or the scheme already exists.` });
+            }
         }
 
         const user = await User.findOne({ googleId: req.user.id }).lean();
@@ -149,7 +166,7 @@ router.put('/:scheme_code', requireAuth, requireCsrf, async (req, res) => {
 });
 
 // Delete a holding by scheme_code
-router.delete('/:scheme_code', requireAuth, requireCsrf, async (req, res) => {
+router.delete('/:scheme_code', requireAuth, requireTrustedOrigin, requireCsrf, async (req, res) => {
     try {
         const code = parsePositiveInteger(req.params.scheme_code, 'scheme_code');
         const user = await User.findOneAndUpdate({ googleId: req.user.id }, { $pull: { holdings: { scheme_code: code } } }, { new: true }).lean();

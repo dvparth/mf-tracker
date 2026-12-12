@@ -31,9 +31,17 @@ const aiLimiter = rateLimit({
     keyGenerator: (req) => (req.user && req.user.id) || ipKeyGenerator(req.ip)
 });
 
+const mutationLimiter = rateLimit({
+    ...commonOptions,
+    windowMs: 60 * 1000,
+    limit: 30,
+    keyGenerator: (req) => (req.user && req.user.id) || ipKeyGenerator(req.ip)
+});
+
 module.exports = {
     generalLimiter,
     authLimiter,
     dataLimiter,
-    aiLimiter
+    aiLimiter,
+    mutationLimiter
 };

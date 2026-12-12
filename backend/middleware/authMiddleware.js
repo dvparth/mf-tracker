@@ -9,8 +9,10 @@ function requireAuth(req, res, next) {
     try {
         const payload = jwt.verify(token, process.env.JWT_SECRET, {
             issuer: JWT_ISSUER,
-            audience: JWT_AUDIENCE
+            audience: JWT_AUDIENCE,
+            algorithms: ['HS256']
         });
+        if (payload.typ !== 'auth') return res.status(401).json({ error: 'Invalid token' });
         req.user = { id: payload.id, name: payload.name, email: payload.email };
         return next();
     } catch (e) {
