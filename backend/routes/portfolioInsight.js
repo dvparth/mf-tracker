@@ -8,7 +8,12 @@ const {
   isGroqConfigured,
 } = require('../services/llmService');
 const { buildEnrichedPortfolioContext } = require('../services/portfolioContextService');
-const { SOURCE_PROVIDERS, isMacroMarketArticle } = require('../services/marketNewsService');
+const {
+  SOURCE_PROVIDERS,
+  canonicalizeArticleUrl,
+  hasQualifyingMacroEvidence,
+  sanitizeUntrustedText,
+} = require('../services/marketNewsService');
 
 const insightCache = new Map();
 const MAX_CACHE_ENTRIES = 50;
@@ -165,12 +170,27 @@ function parseModelJson(rawText) {
 
 function getTrustedSourceUrl(value) {
   try {
-    const url = new URL(value);
+    const canonicalUrl = canonicalizeArticleUrl(value);
+    if (!canonicalUrl) return null;
+    const url = new URL(canonicalUrl);
     if (url.protocol !== 'https:' || !TRUSTED_SOURCE_HOSTS.has(url.hostname.replace(/^www\./, ''))) return null;
-    return url.toString();
+    return canonicalUrl;
   } catch {
     return null;
   }
+}
+
+function sanitizeApiPayload(value, key = null) {
+  if (key === 'sourceUrl') return getTrustedSourceUrl(value);
+  if (typeof value === 'string') return sanitizeUntrustedText(value, 10_000);
+  if (Array.isArray(value)) return value.map((item) => sanitizeApiPayload(item));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([childKey, childValue]) => [
+      childKey,
+      sanitizeApiPayload(childValue, childKey),
+    ]));
+  }
+  return value;
 }
 
 function getMacroTheme(article) {
@@ -194,7 +214,7 @@ function getMacroTheme(article) {
       summary: 'A monetary-policy development concerns interest rates, liquidity or debt-market conditions.',
       whyItMatters: 'Policy rates and liquidity can influence debt-market conditions.',
       potentialRelevance: 'Rate and liquidity changes can affect debt-oriented funds and other rate-sensitive asset classes.',
-      recommendedReview: 'Monitor upcoming RBI communication and review debt-category allocation when verified classifications are available.',
+      recommendedReview: 'Review debt-category allocation sensitivity to changes in RBI policy rates.',
     };
   }
   if (topics.includes('Inflation')) {
@@ -204,7 +224,7 @@ function getMacroTheme(article) {
       summary: 'Inflation data can shape expectations for interest rates and economic conditions.',
       whyItMatters: 'Inflation trends can influence interest-rate expectations and costs across the economy.',
       potentialRelevance: 'Inflation may affect broad market and policy conditions.',
-      recommendedReview: 'Monitor subsequent inflation and policy data before assessing portfolio relevance.',
+      recommendedReview: 'Review subsequent inflation releases and debt-fund sensitivity before changing allocation assumptions.',
     };
   }
   if (['Mutual fund flows', 'FII/FPI flows', 'DII flows'].some((topic) => topics.includes(topic))) {
@@ -214,27 +234,18 @@ function getMacroTheme(article) {
       summary: 'Market data points to aggregate mutual-fund or institutional flow trends.',
       whyItMatters: 'Aggregate flows can influence broad market liquidity.',
       potentialRelevance: 'Fund-flow trends may affect market conditions relevant to investors generally.',
-      recommendedReview: 'Monitor subsequent flow and liquidity updates.',
+      recommendedReview: 'Review category allocation alongside subsequent verified flow and liquidity updates.',
     };
   }
-  if (topics.includes('Equity markets')) {
+  if (topics.includes('Equity markets')
+    && /\b(?:market structure|trading structure|settlement cycle|market-wide circuit|trading mechanism)\b/i.test(text)) {
     return {
-      key: 'equity-market',
-      label: 'Broad equity-market movement',
-      summary: 'The market development describes broad index or market-wide movement.',
-      whyItMatters: 'Broad equity-market conditions may affect equity-oriented funds generally.',
-      potentialRelevance: 'Market-wide movement may be relevant to equity-oriented assets.',
-      recommendedReview: 'Review broad-market conditions alongside portfolio valuation dates; these are different measures, not a return comparison.',
-    };
-  }
-  if (topics.includes('GDP and economic growth')) {
-    return {
-      key: 'economic-growth',
-      label: 'Economic growth',
-      summary: 'The economic update concerns GDP or broader growth conditions.',
-      whyItMatters: 'Growth data can influence broad market and policy expectations.',
-      potentialRelevance: 'Growth conditions can affect markets generally.',
-      recommendedReview: 'Review later growth releases alongside updated portfolio valuations.',
+      key: 'market-structure',
+      label: 'Market structure development',
+      summary: 'A market-wide structural or trading-mechanism change has been reported.',
+      whyItMatters: 'Structural changes can alter market access, settlement or trading conditions.',
+      potentialRelevance: 'This may affect broad market operations but does not establish a portfolio-specific effect.',
+      recommendedReview: 'Review whether the reported market-structure change affects the trading or settlement of held fund units.',
     };
   }
   if (/\b(inflation|CPI|consumer price)\b/i.test(text)) {
@@ -245,7 +256,7 @@ function getMacroTheme(article) {
 
 function buildMacroObservationCard(articles, theme) {
   const supportingArticles = [...articles]
-    .filter((article) => getTrustedSourceUrl(article?.sourceUrl) && isMacroMarketArticle(article))
+    .filter((article) => getTrustedSourceUrl(article?.sourceUrl) && hasQualifyingMacroEvidence(article))
     .sort((left, right) => (
       Number(right.rankingScore || 0) - Number(left.rankingScore || 0)
       || new Date(right.publishedAt) - new Date(left.publishedAt)
@@ -258,8 +269,8 @@ function buildMacroObservationCard(articles, theme) {
     : strongestArticle.sourceConfidence || 'medium';
   const evidence = supportingArticles.map((article) => ({
     id: article.id,
-    title: cleanString(article.title, 240) || 'Market development',
-    sourceName: cleanString(article.sourceName, 100) || 'News source',
+    title: sanitizeUntrustedText(article.title, 240) || 'Market development',
+    sourceName: sanitizeUntrustedText(article.sourceName, 100) || 'News source',
     sourceUrl: getTrustedSourceUrl(article.sourceUrl),
     publishedAt: article.publishedAt || null,
     topic: theme.label,
@@ -269,7 +280,7 @@ function buildMacroObservationCard(articles, theme) {
     sources: (Array.isArray(article.sources) ? article.sources : [])
       .slice(0, 3)
       .map((source) => ({
-        sourceName: cleanString(source.sourceName, 100) || 'News source',
+        sourceName: sanitizeUntrustedText(source.sourceName, 100) || 'News source',
         sourceUrl: getTrustedSourceUrl(source.sourceUrl),
         publishedAt: source.publishedAt || null,
       }))
@@ -313,7 +324,7 @@ function buildMacroObservationCards(enrichedContext, limit = 3) {
   if (!Number.isFinite(currentValue) || currentValue <= 0) return [];
   const themes = new Map();
   const articles = [...(enrichedContext?.marketNews?.articles || [])]
-    .filter(isMacroMarketArticle)
+    .filter(hasQualifyingMacroEvidence)
     .sort((left, right) => (
       Number(right.rankingScore || 0) - Number(left.rankingScore || 0)
       || new Date(right.publishedAt) - new Date(left.publishedAt)
@@ -459,7 +470,7 @@ function filterUnsupportedFinancialCards(rawInsight, enrichedContext) {
   const hasHistoricalRiskData = enrichedContext?.dataAvailability?.historicalVolatility === true
     || enrichedContext?.dataAvailability?.drawdown === true;
   const macroArticleIds = new Set((enrichedContext?.marketNews?.articles || [])
-    .filter((article) => isMacroMarketArticle(article) && getTrustedSourceUrl(article.sourceUrl))
+    .filter((article) => hasQualifyingMacroEvidence(article) && getTrustedSourceUrl(article.sourceUrl))
     .map((article) => String(article.id)));
   return {
     ...citedInsight,
@@ -600,7 +611,7 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
         .filter((id) => (
           trustedArticles.has(id)
           && getTrustedSourceUrl(trustedArticles.get(id).sourceUrl)
-          && (type !== 'macro' || isMacroMarketArticle(trustedArticles.get(id)))
+          && (type !== 'macro' || hasQualifyingMacroEvidence(trustedArticles.get(id)))
         ))
         .slice(0, 1)
       : [];
@@ -608,12 +619,12 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
       const article = trustedArticles.get(id);
       return {
         id: article.id,
-        title: cleanString(article.title, 240) || 'Market update',
-        sourceName: cleanString(article.sourceName, 100) || 'News source',
+        title: sanitizeUntrustedText(article.title, 240) || 'Market update',
+        sourceName: sanitizeUntrustedText(article.sourceName, 100) || 'News source',
         sourceUrl: getTrustedSourceUrl(article.sourceUrl),
         publishedAt: article.publishedAt || null,
         eventType: cleanString(article.eventType, 60) || 'general-news',
-        eventLabel: cleanString(article.eventLabel, 80) || 'Market news',
+        eventLabel: sanitizeUntrustedText(article.eventLabel, 80) || 'Market news',
         sourceConfidence: ['high', 'medium', 'low'].includes(article.sourceConfidence)
           ? article.sourceConfidence
           : 'medium',
@@ -628,7 +639,7 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
         sources: (Array.isArray(article.sources) ? article.sources : [])
           .slice(0, 4)
           .map((source) => ({
-            sourceName: cleanString(source.sourceName, 100) || 'News source',
+            sourceName: sanitizeUntrustedText(source.sourceName, 100) || 'News source',
             sourceUrl: getTrustedSourceUrl(source.sourceUrl),
             publishedAt: source.publishedAt || null,
           }))
@@ -658,10 +669,10 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
     let normalizedSeverity = severity;
 
     if (type === 'marketNews' && article) {
-      const sourceName = cleanString(article.sourceName, 100) || 'A publisher';
-      const eventLabel = cleanString(article.eventLabel, 80) || 'Market news';
+      const sourceName = sanitizeUntrustedText(article.sourceName, 100) || 'A publisher';
+      const eventLabel = sanitizeUntrustedText(article.eventLabel, 80) || 'Market news';
       normalizedSeverity = 'neutral';
-      const articleTitle = cleanString(article.title, 120) || 'Market news';
+      const articleTitle = sanitizeUntrustedText(article.title, 120) || 'Market news';
       normalizedTitle = containsUnsupportedBenchmarkClaim(article.title)
         || containsUnsupportedStockExposureClaim(article.title)
         ? `${sourceName}: ${eventLabel}`
@@ -771,15 +782,6 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
     };
   }).filter((card) => card && card.message)
     .filter((card, index, allCards) => !allCards.slice(0, index).some((previous) => cardsAreDuplicates(previous, card)));
-  const existingMacroThemes = new Set(cards
-    .filter((card) => card.type === 'macro')
-    .map((card) => card.theme));
-  for (const macroCard of buildMacroObservationCards(enrichedContext, 3 - cards.length)) {
-    if (cards.length >= 3 || existingMacroThemes.has(macroCard.theme)) continue;
-    cards.push(macroCard);
-    existingMacroThemes.add(macroCard.theme);
-  }
-
   if (!summary) {
     const error = new Error('AI response did not include a summary.');
     error.status = 502;
@@ -792,13 +794,13 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
       if (!sourceUrl) return null;
       return {
         id: article.id,
-        title: cleanString(article.title, 240) || 'Market update',
-        sourceName: cleanString(article.sourceName, 100) || 'News source',
+        title: sanitizeUntrustedText(article.title, 240) || 'Market update',
+        sourceName: sanitizeUntrustedText(article.sourceName, 100) || 'News source',
         sourceUrl,
         publishedAt: article.publishedAt || null,
         fetchedAt: article.fetchedAt || enrichedContext?.marketNews?.fetchedAt || null,
         eventType: cleanString(article.eventType, 60) || 'general-news',
-        eventLabel: cleanString(article.eventLabel, 80) || 'Market news',
+        eventLabel: sanitizeUntrustedText(article.eventLabel, 80) || 'Market news',
         category: cleanString(article.category, 40) || 'market',
         selectionReason: cleanString(article.selectionReason, 240) || 'Selected from validated recent market coverage.',
         sourceConfidence: ['high', 'medium', 'low'].includes(article.sourceConfidence)
@@ -820,7 +822,7 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
         sources: (Array.isArray(article.sources) ? article.sources : [])
           .slice(0, 4)
           .map((source) => ({
-            sourceName: cleanString(source.sourceName, 100) || 'News source',
+            sourceName: sanitizeUntrustedText(source.sourceName, 100) || 'News source',
             sourceUrl: getTrustedSourceUrl(source.sourceUrl),
             publishedAt: source.publishedAt || null,
           }))
@@ -1169,7 +1171,7 @@ router.post('/', async (req, res) => {
       ].slice(0, 10);
     }
 
-    const responseBody = {
+    const responseBody = sanitizeApiPayload({
       summary: parsedInsight.summary,
       marketOverview: parsedInsight.marketOverview,
       cards: parsedInsight.cards,
@@ -1180,7 +1182,7 @@ router.post('/', async (req, res) => {
       model: ruleBasedFallback ? 'deterministic-fallback' : insightResult.model,
       portfolioHash,
       context: buildInsightContext(enrichedContext, ruleBasedFallback),
-    };
+    });
     setCachedInsight(freshCacheKey, responseBody);
 
     return res.json(responseBody);
@@ -1222,4 +1224,5 @@ router.filterUncitedMarketCards = filterUncitedMarketCards;
 router.filterUnsupportedFinancialCards = filterUnsupportedFinancialCards;
 router.hasUsableInsightContent = hasUsableInsightContent;
 router.refreshCachedInsightMetadata = refreshCachedInsightMetadata;
+router.sanitizeApiPayload = sanitizeApiPayload;
 module.exports = router;

@@ -179,6 +179,150 @@ test('duplicate normalized review actions are discarded without crashing normali
   assert.equal(normalized.cards[0].type, 'performance');
 });
 
+test('weak macro evidence categories do not generate cards', () => {
+  const weakArticles = [
+    rbiMacroArticle({
+      id: 'investor-preference',
+      title: 'Prominent investor prefers gold and advises holding it',
+      relevantTopics: ['Investor views'],
+      eventType: 'opinion',
+    }),
+    rbiMacroArticle({
+      id: 'gold-commentary',
+      title: 'Gold price commentary suggests the commodity remains attractive',
+      relevantTopics: ['Commodities'],
+      eventType: 'asset-price',
+    }),
+    rbiMacroArticle({
+      id: 'stock-ranking',
+      title: 'Top 10 stock rankings for the month',
+      relevantTopics: ['Equity markets'],
+      eventType: 'ranking',
+    }),
+    rbiMacroArticle({
+      id: 'return-ranking',
+      title: 'Best mutual fund returns in a yearly ranking',
+      relevantTopics: ['Mutual fund flows'],
+      eventType: 'historical-performance',
+    }),
+  ];
+  const context = baseContext({
+    marketNews: { articles: weakArticles },
+  });
+
+  assert.deepEqual(portfolioInsightRoute.buildMacroObservationCards(context, 3), []);
+});
+
+test('dividend and GAIL dividend stories do not generate macro cards', () => {
+  const context = baseContext({
+    marketNews: {
+      articles: [
+        rbiMacroArticle({
+          id: 'dividend-growth',
+          title: 'Dividend growth stocks rank ahead of peers',
+          relevantTopics: ['Mutual fund flows'],
+          eventType: 'general-news',
+        }),
+        rbiMacroArticle({
+          id: 'gail-dividend',
+          title: 'GAIL announces dividend for shareholders',
+          relevantTopics: ['Mutual fund flows'],
+          eventType: 'reported-results',
+        }),
+      ],
+    },
+  });
+
+  assert.deepEqual(portfolioInsightRoute.buildMacroObservationCards(context, 3), []);
+});
+
+test('post-generation macro validation rejects weak evidence', () => {
+  const article = rbiMacroArticle({
+    id: 'dividend-growth',
+    title: 'Dividend growth stocks rank ahead of peers',
+    relevantTopics: ['Mutual fund flows'],
+    eventType: 'policy-or-economic-data',
+    macroSignificance: true,
+  });
+  const context = baseContext({
+    marketNews: { articles: [article] },
+  });
+  const filtered = portfolioInsightRoute.filterUnsupportedFinancialCards({
+    summary: 'A portfolio snapshot.',
+    cards: [insightCard('macro', 'A rate development may influence broad debt-market conditions.', {
+      sourceIds: [article.id],
+    })],
+  }, context);
+
+  assert.deepEqual(filtered.cards, []);
+});
+
+test('strong policy and macro evidence categories may generate cards', () => {
+  const strongArticles = [
+    rbiMacroArticle({ id: 'rbi-policy' }),
+    rbiMacroArticle({
+      id: 'sebi-regulation',
+      title: 'SEBI issues new mutual fund disclosure regulation',
+      sourceName: 'Moneycontrol',
+      sourceUrl: 'https://www.moneycontrol.com/news/business/sebi-mutual-fund-disclosure-regulation.html',
+      sourceReliability: 'publisher',
+      relevantTopics: ['SEBI and fund regulation'],
+    }),
+    rbiMacroArticle({
+      id: 'inflation-release',
+      title: 'India inflation data released for December',
+      sourceName: 'Economic Times',
+      sourceUrl: 'https://economictimes.indiatimes.com/news/economy/indicators/india-inflation-data/articleshow/123.html',
+      sourceReliability: 'publisher',
+      relevantTopics: ['Inflation'],
+    }),
+    rbiMacroArticle({
+      id: 'debt-market',
+      title: 'Government bond yields react to liquidity conditions',
+      sourceName: 'Moneycontrol',
+      sourceUrl: 'https://www.moneycontrol.com/news/business/debt-market-liquidity-yields.html',
+      sourceReliability: 'publisher',
+      relevantTopics: ['Debt markets', 'Liquidity conditions'],
+    }),
+  ];
+  const cards = portfolioInsightRoute.buildMacroObservationCards(baseContext({
+    marketNews: { articles: strongArticles },
+  }), 3);
+
+  assert.ok(cards.length >= 3);
+  assert.ok(cards.some((card) => card.theme === 'rates-liquidity-debt'));
+  assert.ok(cards.some((card) => card.theme === 'regulation-policy'));
+  assert.ok(cards.some((card) => card.theme === 'inflation'));
+});
+
+test('eligible macro evidence alone does not automatically add a macro card', () => {
+  const context = baseContext({
+    marketNews: { articles: [rbiMacroArticle()] },
+  });
+  const normalized = portfolioInsightRoute.normalizeInsightPayload({
+    summary: 'A portfolio snapshot.',
+    cards: [],
+  }, new Set([schemeCode]), context);
+
+  assert.equal(normalized.cards.some((card) => card.type === 'macro'), false);
+});
+
+test('evidence-based outcomes may return one or zero insight cards', () => {
+  const context = baseContext();
+  const oneCard = portfolioInsightRoute.normalizeInsightPayload({
+    summary: 'A portfolio snapshot.',
+    cards: [insightCard('performance', 'Current value is based on submitted portfolio figures.')],
+  }, new Set([schemeCode]), context);
+  const zeroCards = portfolioInsightRoute.normalizeInsightPayload({
+    summary: 'A portfolio snapshot.',
+    cards: [],
+  }, new Set([schemeCode]), context);
+
+  assert.equal(oneCard.cards.length, 1);
+  assert.equal(oneCard.cards[0].type, 'performance');
+  assert.equal(zeroCards.cards.length, 0);
+});
+
 test('high-confidence macro evidence produces a conditional insight with independent confidence and limitations', () => {
   const article = rbiMacroArticle();
   const context = baseContext({
@@ -190,7 +334,7 @@ test('high-confidence macro evidence produces a conditional insight with indepen
   });
   const normalized = portfolioInsightRoute.normalizeInsightPayload({
     summary: 'A policy development may affect broad debt-market conditions.',
-    cards: [insightCard('macro', 'A rate development may affect debt-oriented funds.', {
+    cards: [insightCard('macro', 'A rate development may influence broad debt-market conditions.', {
       sourceIds: [article.id],
       relatedSchemes: [schemeCode],
     })],
@@ -201,7 +345,7 @@ test('high-confidence macro evidence produces a conditional insight with indepen
   assert.equal(card.sourceConfidence, 'high');
   assert.equal(card.portfolioImpactConfidence, 'low');
   assert.deepEqual(card.relatedSchemes, []);
-  assert.match(card.recommendedReview, /RBI communication/i);
+  assert.match(card.recommendedReview, /debt-category allocation sensitivity/i);
   assert.match(card.evidenceSummary, /monetary-policy development concerns interest rates, liquidity or debt-market conditions/i);
   assert.match(card.sourceConfidenceReason, /have not been independently fact-checked/i);
   assert.ok(card.limitations.length >= 1);
@@ -238,14 +382,26 @@ test('overlapping macro stories merge into one card with strongest evidence and 
   const cards = portfolioInsightRoute.buildMacroObservationCards(context, 3);
   const rateCard = cards.find((card) => card.theme === 'rates-liquidity-debt');
 
-  assert.equal(cards.length, 3);
+  assert.equal(cards.length, 2);
   assert.ok(rateCard);
   assert.deepEqual(rateCard.sourceIds, ['rate-strongest', 'rate-older']);
   assert.deepEqual(rateCard.evidence.map((item) => item.id), rateCard.sourceIds);
   assert.equal(rateCard.sourceConfidence, 'high');
   assert.equal(rateCard.portfolioImpactConfidence, 'low');
   assert.equal(rateCard.limitations.length, 1);
-  assert.match(rateCard.recommendedReview, /Monitor upcoming RBI communication/i);
+  assert.match(rateCard.recommendedReview, /debt-category allocation sensitivity/i);
+});
+
+test('macro review actions are specific and never use generic news-following language', () => {
+  const context = baseContext({
+    marketNews: { articles: [rbiMacroArticle()] },
+  });
+  const [card] = portfolioInsightRoute.buildMacroObservationCards(context, 3);
+
+  assert.ok(card);
+  assert.deepEqual(card.relatedSchemes, []);
+  assert.match(card.recommendedReview, /debt-category allocation/i);
+  assert.doesNotMatch(card.recommendedReview, /\b(monitor the news|follow this development|read the article|stay informed|watch this space)\b/i);
 });
 
 test('macro cards reject unsupported stock or fund ownership and investment advice', () => {

@@ -76,22 +76,44 @@ function positiveNumberFromEnv(name, fallback) {
 }
 
 function decodeXml(value = '') {
-  return String(value)
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, '$1')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;|#39;/gi, "'")
-    .replace(/&amp;/gi, '&')
+  let decoded = String(value).replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, '$1');
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = decoded.replace(
+      /&(#(?:x[0-9a-f]+|\d+)|lt|gt|quot|apos|amp);|#39;/gi,
+      (entity, value) => {
+        const normalized = String(value || '#39').toLowerCase();
+        if (normalized === 'lt') return '<';
+        if (normalized === 'gt') return '>';
+        if (normalized === 'quot') return '"';
+        if (normalized === 'apos' || normalized === '#39') return "'";
+        if (normalized === 'amp') return '&';
+        const codePoint = normalized[1] === 'x'
+          ? Number.parseInt(normalized.slice(2), 16)
+          : Number.parseInt(normalized.slice(1), 10);
+        return Number.isInteger(codePoint) && codePoint > 0 && codePoint <= 0x10ffff
+          && !(codePoint >= 0xd800 && codePoint <= 0xdfff)
+          ? String.fromCodePoint(codePoint)
+          : ' ';
+      },
+    );
+    if (next === decoded) break;
+    decoded = next;
+  }
+  return decoded
+    .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<[^>]*>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-function extractTag(item, tag) {
+function extractRawTag(item, tag) {
   const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = item.match(new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)</${escaped}>`, 'i'));
-  return match ? decodeXml(match[1]) : '';
+  return match ? match[1] : '';
+}
+
+function extractTag(item, tag) {
+  return decodeXml(extractRawTag(item, tag));
 }
 
 function extractAttribute(item, tag, attribute) {
@@ -109,9 +131,18 @@ function sanitizeUntrustedText(value, maxLength) {
     .trim();
 }
 
-function canonicalizeArticleUrl(value) {
+function canonicalizeArticleUrl(value, providerId = null) {
   try {
-    const url = new URL(value);
+    let rawUrl = String(value || '').trim();
+    if (!rawUrl) return null;
+    const anchorHref = rawUrl.match(/<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>/i)?.[1];
+    if (anchorHref) rawUrl = decodeXml(anchorHref);
+    else rawUrl = decodeXml(rawUrl);
+    if (!rawUrl || /[<>\u0000-\u001f\u007f]/.test(rawUrl)) return null;
+    const url = new URL(rawUrl);
+    if (providerId === 'rbi' && url.protocol === 'http:' && !url.port) {
+      url.protocol = 'https:';
+    }
     if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return null;
     url.hash = '';
     for (const key of [...url.searchParams.keys()]) {
@@ -211,6 +242,11 @@ function classifyArticle(title, summary) {
     : relevantTopics.some((topic) => ['Equity markets', 'Debt markets', 'FII/FPI flows', 'DII flows'].includes(topic))
       ? 'medium'
       : 'low';
+  const macroSignificance = APPROVED_MACRO_EVENT_TYPES.has(eventType)
+    || (eventType === 'historical-performance'
+      && ['Mutual fund flows', 'FII/FPI flows', 'DII flows']
+        .some((topic) => relevantTopics.includes(topic))
+      && /\b(inflows?|outflows?|flows?)\b/i.test(text));
   const containsReportedNumber = /\b\d+(?:,\d+)*(?:\.\d+)?\s*(?:%|crore|lakh|basis points?|bps|bn|million|billion)\b/i.test(text);
   return {
     category: relevantTopics.some((topic) => topic.includes('Debt') || topic === 'Interest rates') ? 'debt' : 'market',
@@ -220,6 +256,7 @@ function classifyArticle(title, summary) {
     eventType,
     eventLabel,
     eventSignificance,
+    macroSignificance,
     containsReportedNumber,
   };
 }
@@ -235,8 +272,55 @@ const HIGH_RELEVANCE_TOPICS = new Set([
   'SIP trends',
   'GDP and economic growth',
 ]);
+const PRIORITY_MACRO_TOPICS = new Set([
+  'RBI monetary policy',
+  'SEBI and fund regulation',
+  'Liquidity conditions',
+  'Inflation',
+  'Interest rates',
+  'Debt markets',
+  'Mutual fund flows',
+]);
+const SIGNIFICANT_MACRO_RELEVANCE_SCORE = 160;
+const HIGH_RELEVANCE_SCORE = 100;
+const MEDIUM_RELEVANCE_SCORE = 65;
+const WEAK_HEADLINE_PENALTY = 100;
+const TOPIC_DIVERSITY_PENALTY = 10_000;
+const PUBLISHER_DIVERSITY_PENALTY = 500;
+const RANKING_WEAK_HEADLINE = /\b(?:chris wood|investor(?:s)? (?:views?|opinions?|commentary|outlook)|analyst(?:s)? (?:views?|opinions?|commentary|outlook)|commodity commentary|gold commentary|stock rankings?|return rankings?|listicles?|top stocks?|technical analysis|chart patterns?|support and resistance)\b/i;
+const MACRO_CARD_TOPICS = new Set([
+  'RBI monetary policy',
+  'SEBI and fund regulation',
+  'Liquidity conditions',
+  'Inflation',
+  'Interest rates',
+  'Debt markets',
+  'Mutual fund flows',
+  'FII/FPI flows',
+  'DII flows',
+]);
+const APPROVED_MACRO_EVENT_TYPES = new Set([
+  'policy-or-economic-data',
+  'macro-event',
+  'market-structure',
+]);
+const POLICY_MACRO_TOPICS = new Set([
+  'RBI monetary policy',
+  'SEBI and fund regulation',
+  'Liquidity conditions',
+  'Inflation',
+  'Interest rates',
+  'Debt markets',
+  'GDP and economic growth',
+]);
+const FLOW_MACRO_TOPICS = new Set([
+  'Mutual fund flows',
+  'FII/FPI flows',
+  'DII flows',
+]);
 const MEDIUM_RELEVANCE_TOPICS = new Set(['FII/FPI flows', 'DII flows', 'Equity markets']);
-const LOW_VALUE_HEADLINE = /\b(list(?:icle)?|top[- ]?(?:\d+|ten)|best[- ]performing|best\s+(?:funds?|stocks?)|stock tips?|stock picks?|stock[- ]watch|stocks? to (?:buy|sell)|multibagger|return rankings?|rankings?|IPO|price target|analyst(?:s)?(?: target| commentary| recommendation)?|analysts?[- ]roundups?|celebrity[- ]investors?|investor opinions?|dividend(?:s| growth| yield)?|buybacks?|share repurchases?|stock splits?|bonus issues?)\b/i;
+const LOW_VALUE_HEADLINE = /\b(list(?:icle)?|top[- ]?(?:\d+|ten)|best[- ]performing|best\s+(?:funds?|stocks?)|stock tips?|stock picks?|stock[- ]watch|stocks? to (?:buy|sell)|multibagger|return rankings?|rankings?|IPO|price target|analyst(?:s)?(?: target| commentary| recommendation)?|analysts?[- ]roundups?|celebrity[- ]investors?|investor opinions?|dividend(?:s| growth| yield)?|commodity commentary|gold price commentary|silver price commentary|technical analysis|chart patterns?|support and resistance)\b/i;
+const MACRO_OPINION_OR_ASSET_COMMENTARY = /\b(?:investor opinions?|celebrity investor views?|analyst opinions?|asset[- ]price commentary|(?:gold|silver|commodity|commodities|crude|oil) prices? commentary|gold price|silver price|commodity commentary)\b|\b(?:investor|analyst|celebrity investor)s?\b.{0,50}\b(?:opinion|view|believes?|thinks?|prefers?|expects?|says?|recommends?)\b/i;
 const COMPANY_ONLY_EVENT_TYPES = new Set([
   'analyst-price-target',
   'company-guidance',
@@ -253,9 +337,14 @@ function scoreArticleRelevance(article) {
   const hasMediumTopic = [...MEDIUM_RELEVANCE_TOPICS].some((topic) => topics.has(topic));
   const isBroadEquityEvent = topics.has('Equity markets')
     && /\b(Nifty|Sensex|broad market|equity market|stock market|indices|market indices)\b/i.test(text);
-  let score = hasHighTopic ? 100 : (hasMediumTopic && isBroadEquityEvent ? 65 : 0);
+  const hasPriorityTopic = [...PRIORITY_MACRO_TOPICS].some((topic) => topics.has(topic));
+  let score = hasPriorityTopic
+    ? SIGNIFICANT_MACRO_RELEVANCE_SCORE
+    : (hasHighTopic ? HIGH_RELEVANCE_SCORE : (hasMediumTopic && isBroadEquityEvent ? MEDIUM_RELEVANCE_SCORE : 0));
 
-  if (LOW_VALUE_HEADLINE.test(text)) score = Math.max(0, score - 100);
+  if (RANKING_WEAK_HEADLINE.test(text) || LOW_VALUE_HEADLINE.test(text)) {
+    score = Math.max(0, score - WEAK_HEADLINE_PENALTY);
+  }
   if (COMPANY_ONLY_EVENT_TYPES.has(article.eventType)) score = Math.max(0, score - 55);
   return score;
 }
@@ -272,11 +361,40 @@ function scoreArticleQuality(article) {
   return freshness + source + significance + titleQuality;
 }
 
+function getArticleDiversityTheme(article) {
+  const topics = (article?.relevantTopics || []).map(String);
+  return topics.find((topic) => HIGH_RELEVANCE_TOPICS.has(topic))
+    || topics.find((topic) => MEDIUM_RELEVANCE_TOPICS.has(topic))
+    || topics[0]
+    || 'general';
+}
+
+function hasQualifyingMacroEvidence(article) {
+  if (!article) return false;
+  const topics = new Set((article.relevantTopics || []).map(String));
+  const text = `${article.title || ''} ${article.summary || ''}`;
+  if (LOW_VALUE_HEADLINE.test(text) || MACRO_OPINION_OR_ASSET_COMMENTARY.test(text)) return false;
+  const hasPolicyTopic = [...POLICY_MACRO_TOPICS].some((topic) => topics.has(topic));
+  const hasFlowTopic = [...FLOW_MACRO_TOPICS].some((topic) => topics.has(topic));
+  if (article.macroSignificance === true) {
+    return hasPolicyTopic || hasFlowTopic;
+  }
+  if (APPROVED_MACRO_EVENT_TYPES.has(article.eventType)) {
+    if (article.eventType === 'market-structure') {
+      return /\b(?:market structure|trading structure|settlement cycle|market-wide circuit|trading mechanism)\b/i.test(text);
+    }
+    return hasPolicyTopic || (article.eventType === 'macro-event' && hasFlowTopic);
+  }
+  return false;
+}
+
 function isMacroMarketArticle(article) {
   if (!article || article.sourceConfidence !== 'high'
     || !['official', 'publisher'].includes(article.sourceReliability)
     || !canonicalArticleKey(article.sourceUrl)) return false;
   if (LOW_VALUE_HEADLINE.test(`${article.title || ''} ${article.summary || ''}`)) return false;
+  if (MACRO_OPINION_OR_ASSET_COMMENTARY.test(`${article.title || ''} ${article.summary || ''}`)
+    || ['opinion', 'investor-opinion', 'asset-price', 'commodity-commentary'].includes(article.eventType)) return false;
   if (!SOURCE_PROVIDERS.some((provider) => isValidSourceUrl(article.sourceUrl, new Set([
     new URL(provider.sourceUrl).hostname.replace(/^www\./, '').toLowerCase(),
   ])))) return false;
@@ -295,9 +413,11 @@ function isMacroMarketArticle(article) {
     && !/\b(regulat(?:ion|ory)|rules?|circular|orders?|ban|penalt(?:y|ies)|action|compliance|guidelines?|norms|disclosures?|restrictions?)\b/i.test(text)) {
     return false;
   }
-  const hasSpecificMacroTopic = [...HIGH_RELEVANCE_TOPICS].some((topic) => topics.has(topic));
+  if (!hasQualifyingMacroEvidence(article)) return false;
+  const hasSpecificMacroTopic = [...MACRO_CARD_TOPICS].some((topic) => topics.has(topic));
   if (hasSpecificMacroTopic) return true;
   return topics.has('Equity markets')
+    && /\b(?:market structure|trading structure|settlement cycle|market-wide circuit|trading mechanism)\b/i.test(text)
     && broadMarketMovement
     && ['market-movement', 'historical-performance'].includes(article.eventType);
 }
@@ -322,12 +442,16 @@ function parseFeedXmlDetailed(xml, provider, fetchedAt, now) {
       extractTag(item, 'description') || extractTag(item, 'content:encoded') || extractTag(item, 'summary'),
       MAX_SUMMARY_LENGTH,
     );
-    const rawUrl = extractTag(item, 'link') || extractTag(item, 'guid') || extractAttribute(item, 'guid', 'href');
+    const rawLink = extractRawTag(item, 'link');
+    const linkHref = rawLink.match(/<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>/i)?.[1];
+    const rawUrl = linkHref
+      ? decodeXml(linkHref)
+      : decodeXml(rawLink) || extractTag(item, 'guid') || extractAttribute(item, 'guid', 'href');
     const rawPublishedAt = extractTag(item, 'pubDate')
       || extractTag(item, 'published')
       || extractTag(item, 'dc:date')
       || extractTag(item, 'date');
-    const sourceUrl = canonicalizeArticleUrl(rawUrl);
+    const sourceUrl = canonicalizeArticleUrl(rawUrl, provider.id);
     const publishedAt = parsePublishedAt(rawPublishedAt, provider.id);
     if (title && rawUrl && rawPublishedAt) normalizedArticleCount += 1;
     if (!title) {
@@ -556,26 +680,38 @@ function selectDiverseArticles(articles, limit = MAX_ARTICLES) {
     || new Date(b.publishedAt) - new Date(a.publishedAt)
   ));
   const publisherCounts = new Map();
+  const topicCounts = new Map();
   const selected = [];
   while (remaining.length && selected.length < limit) {
-    const best = remaining[0];
-    const nearEqualCandidates = remaining
-      .map((article, index) => ({ article, index }))
-      .filter(({ article }) => (
-        article.relevanceScore === best.relevanceScore
-        && article.qualityScore >= best.qualityScore - 5
+    const candidates = remaining
+      .map((article, index) => {
+        const source = article.sourceName || 'Unknown';
+        const topic = getArticleDiversityTheme(article);
+        const topicCount = topicCounts.get(topic) || 0;
+        const publisherCount = publisherCounts.get(source) || 0;
+        return {
+          article,
+          index,
+          source,
+          topic,
+          adjustedRankingScore: article.rankingScore
+            - topicCount * TOPIC_DIVERSITY_PENALTY
+            - publisherCount * PUBLISHER_DIVERSITY_PENALTY,
+        };
+      })
+      .sort((left, right) => (
+        right.adjustedRankingScore - left.adjustedRankingScore
+        || right.article.relevanceScore - left.article.relevanceScore
+        || right.article.qualityScore - left.article.qualityScore
+        || new Date(right.article.publishedAt) - new Date(left.article.publishedAt)
+        || left.index - right.index
       ));
-    nearEqualCandidates.sort((left, right) => (
-      (publisherCounts.get(left.article.sourceName || 'Unknown') || 0)
-        - (publisherCounts.get(right.article.sourceName || 'Unknown') || 0)
-      || right.article.qualityScore - left.article.qualityScore
-      || new Date(right.article.publishedAt) - new Date(left.article.publishedAt)
-      || left.index - right.index
-    ));
-    const chosen = nearEqualCandidates[0];
+    const chosen = candidates[0];
     const [article] = remaining.splice(chosen.index, 1);
     const source = article.sourceName || 'Unknown';
     publisherCounts.set(source, (publisherCounts.get(source) || 0) + 1);
+    const topic = getArticleDiversityTheme(article);
+    topicCounts.set(topic, (topicCounts.get(topic) || 0) + 1);
     const relevantReasons = (article.relevantTopics || [])
       .filter((topic) => HIGH_RELEVANCE_TOPICS.has(topic) || MEDIUM_RELEVANCE_TOPICS.has(topic))
       .slice(0, 2);
@@ -590,6 +726,7 @@ function selectDiverseArticles(articles, limit = MAX_ARTICLES) {
     }
     selected.push({
       ...article,
+      rankingScore: chosen.adjustedRankingScore,
       selectionReason: `Selected for ${reasons.join('; ')}.`,
     });
   }
@@ -755,6 +892,7 @@ module.exports = {
   parseFeedXmlDetailed,
   parseFeedXml,
   canonicalizeArticleUrl,
+  hasQualifyingMacroEvidence,
   classifyArticle,
   scoreArticleRelevance,
   scoreArticleQuality,

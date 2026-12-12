@@ -3,11 +3,11 @@
 ## What is implemented
 
 - Independent, bounded RSS ingestion for RBI, The Economic Times, Moneycontrol, and Mint.
-- Published-time filtering, deterministic topic/sentiment tags, near-duplicate grouping, corroborating-source links, and soft publisher diversity without quotas.
+- Published-time filtering, deterministic topic/sentiment tags, near-duplicate grouping, corroborating-source links, topic/theme diversity, and publisher diversity without quotas.
 - Separate news-fetch, market-index, portfolio-NAV, and insight-generation timestamps.
 - Independent news and index caches, bounded request timeouts, last-known-good fallback on complete provider outages, and source-status metadata.
-- Server-computed relevance levels and deterministic internal ranking factors. Name-inferred categories are not treated as verified portfolio exposure; only cited macro developments can produce conditional insight cards.
-- Trusted evidence IDs and URLs are resolved by the backend. The LLM cannot set relevance scores, market timestamps, sentiment, or trusted article links.
+- Server-computed Market News display ranking and deterministic internal ranking factors. Display ranking is separate from AI insight evidence: only cited, approved macro developments can produce conditional insight cards, while weak news can remain visible for informational diversity.
+- Trusted evidence IDs and URLs are resolved by the backend. The LLM cannot set relevance scores, market timestamps, sentiment, or trusted article links. API `sourceUrl` and `sources[].sourceUrl` values are canonical plain HTTPS URLs, and article titles/labels are HTML-free.
 - Market mood and pulse headline are based on latest available daily Nifty 50/Sensex observations; they are not live data or matched-period benchmarks.
 - UI shows observation and fetch timestamps separately, source/portfolio-impact confidence separately, diagnostics counts, limitations, and publisher links.
 - Benchmark comparisons are blocked and return “Benchmark comparison is currently unavailable” because matched-period returns are not available.

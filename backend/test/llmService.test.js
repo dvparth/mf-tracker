@@ -4,12 +4,15 @@ const {
   callGroqModel,
   buildModelContext,
   buildPortfolioPrompt,
+  isGroqConfigured,
 } = require('../services/llmService');
 
 async function withMockGroq(fetchMock, callback) {
   const originalFetch = global.fetch;
   const originalApiKey = process.env.GROQ_API_KEY;
+  const originalAlternateApiKey = process.env.GROQ_API_KEY_ALTERNATE;
   process.env.GROQ_API_KEY = 'test-key';
+  delete process.env.GROQ_API_KEY_ALTERNATE;
   global.fetch = fetchMock;
   try {
     await callback();
@@ -17,6 +20,8 @@ async function withMockGroq(fetchMock, callback) {
     global.fetch = originalFetch;
     if (originalApiKey === undefined) delete process.env.GROQ_API_KEY;
     else process.env.GROQ_API_KEY = originalApiKey;
+    if (originalAlternateApiKey === undefined) delete process.env.GROQ_API_KEY_ALTERNATE;
+    else process.env.GROQ_API_KEY_ALTERNATE = originalAlternateApiKey;
   }
 }
 
@@ -30,6 +35,42 @@ function jsonResponse(status, payload, responseHeaders = {}) {
     text: async () => JSON.stringify(payload),
   };
 }
+
+test('Groq falls back to the alternate API key when the primary key fails', async () => {
+  const originalFetch = global.fetch;
+  const originalApiKey = process.env.GROQ_API_KEY;
+  const originalAlternateApiKey = process.env.GROQ_API_KEY_ALTERNATE;
+  const authorizationHeaders = [];
+
+  process.env.GROQ_API_KEY = 'primary-test-key';
+  process.env.GROQ_API_KEY_ALTERNATE = 'alternate-test-key';
+  global.fetch = async (_url, options) => {
+    authorizationHeaders.push(options.headers.Authorization);
+    if (authorizationHeaders.length === 1) {
+      return jsonResponse(401, { error: { message: 'Invalid API key.' } });
+    }
+    return jsonResponse(200, {
+      model: 'test-model',
+      choices: [{ message: { content: '{"summary":"ok","cards":[]}' } }],
+    });
+  };
+
+  try {
+    assert.equal(isGroqConfigured(), true);
+    const result = await callGroqModel({ prompt: 'Return valid JSON.' });
+    assert.equal(result.reply, '{"summary":"ok","cards":[]}');
+    assert.deepEqual(authorizationHeaders, [
+      'Bearer primary-test-key',
+      'Bearer alternate-test-key',
+    ]);
+  } finally {
+    global.fetch = originalFetch;
+    if (originalApiKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = originalApiKey;
+    if (originalAlternateApiKey === undefined) delete process.env.GROQ_API_KEY_ALTERNATE;
+    else process.env.GROQ_API_KEY_ALTERNATE = originalAlternateApiKey;
+  }
+});
 
 test('Groq retries JSON-mode validation failures without constrained output mode', async () => {
   const requests = [];
@@ -130,6 +171,7 @@ test('portfolio prompt includes only validated macro evidence for possible insig
     publishedAt: '2026-12-12T10:00:00.000Z',
     eventType: 'policy-or-economic-data',
     eventLabel: 'Policy or economic data',
+    macroSignificance: true,
     relevantTopics: ['RBI monetary policy', 'Inflation'],
     sourceConfidence: 'high',
     sourceReliability: 'official',
@@ -144,6 +186,7 @@ test('portfolio prompt includes only validated macro evidence for possible insig
   });
   assert.equal(modelContext.macroEvidence.length, 1);
   assert.equal(modelContext.macroEvidence[0].id, article.id);
+  assert.equal(modelContext.macroEvidence[0].macroSignificance, true);
   assert.doesNotMatch(JSON.stringify(modelContext), /publisher summary|sourceUrl/);
   assert.match(prompt, /backend computes market overview/i);
   assert.match(prompt, /macro card is allowed only for a high-confidence, cited development/i);
@@ -154,4 +197,10 @@ test('portfolio prompt includes only validated macro evidence for possible insig
   assert.match(prompt, /Benchmark comparison is currently unavailable/i);
   assert.match(prompt, /not historical volatility/i);
   assert.match(prompt, /Analyst price targets/i);
+  assert.match(prompt, /presence of an item in macroEvidence does not require a card/i);
+  assert.match(prompt, /meaningful policy, regulatory, liquidity, inflation, interest-rate, debt-market, mutual-fund-flow, or broad market development/i);
+  assert.match(prompt, /investor opinions.*analyst opinions.*celebrity investor views.*asset-price commentary.*commodity commentary.*stock rankings.*return rankings.*listicles/i);
+  assert.match(prompt, /at most one card using the strongest supporting evidence/i);
+  assert.match(prompt, /Do not populate relatedSchemes for macro cards/i);
+  assert.match(prompt, /must be specific, neutral and evidence-based/i);
 });

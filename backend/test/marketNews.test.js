@@ -13,6 +13,8 @@ const {
   getMarketNews,
   clearMarketNewsCache,
   canonicalizeArticleUrl,
+  isMacroMarketArticle,
+  hasQualifyingMacroEvidence,
 } = require('../services/marketNewsService');
 const portfolioInsightRoute = require('../routes/portfolioInsight');
 const { buildModelContext, buildPortfolioPrompt } = require('../services/llmService');
@@ -144,6 +146,156 @@ test('relevance ranks above generic headlines and selected articles explain thei
   assert.ok(selected[0].rankingScore > selected[1].rankingScore);
   assert.match(selected[0].selectionReason, /RBI monetary policy/);
   assert.match(selected[1].selectionReason, /general market coverage/);
+});
+
+test('market-news ranking prioritizes macro developments and deprioritizes weak commentary', () => {
+  const strongTopics = [
+    'RBI monetary policy',
+    'SEBI and fund regulation',
+    'Inflation',
+    'Liquidity conditions',
+    'Interest rates',
+    'Debt markets',
+    'Mutual fund flows',
+  ];
+  const strongArticles = strongTopics.map((topic, index) => ({
+    id: `strong-${index}`,
+    title: `Significant ${topic} development`,
+    relevantTopics: [topic],
+    eventSignificance: 'high',
+    articleFreshness: 'fresh',
+    sourceConfidence: 'high',
+    publishedAt: '2026-12-12T10:00:00.000Z',
+  }));
+  const weakArticles = [
+    'Investor opinion favors gold',
+    'Commodity commentary on gold prices',
+    'Top stocks ranked by return',
+    'Technical analysis identifies chart patterns',
+  ].map((title, index) => ({
+    id: `weak-${index}`,
+    title,
+    relevantTopics: ['Equity markets', 'Commodities'],
+    eventSignificance: 'high',
+    articleFreshness: 'fresh',
+    sourceConfidence: 'high',
+    publishedAt: '2026-12-12T10:00:00.000Z',
+  }));
+
+  const strongest = Math.max(...strongArticles.map(scoreArticleRelevance));
+  const weakest = Math.max(...weakArticles.map(scoreArticleRelevance));
+  assert.ok(strongest > weakest);
+  assert.equal(strongest, 160);
+  assert.equal(weakest, 0);
+});
+
+test('RBI liquidity article outranks investor opinion', () => {
+  const rbiLiquidity = {
+    id: 'rbi-liquidity',
+    title: 'RBI liquidity operation injects durable liquidity',
+    relevantTopics: ['RBI monetary policy', 'Liquidity conditions'],
+    eventType: 'policy-or-economic-data',
+    eventSignificance: 'high',
+    articleFreshness: 'fresh',
+    sourceConfidence: 'high',
+    sourceReliability: 'official',
+    publishedAt: '2026-12-12T10:00:00.000Z',
+  };
+  const investorOpinion = {
+    id: 'investor-opinion',
+    title: 'Chris Wood investor commentary favors select stocks',
+    relevantTopics: ['Equity markets'],
+    eventType: 'general-news',
+    eventSignificance: 'high',
+    articleFreshness: 'fresh',
+    sourceConfidence: 'high',
+    sourceReliability: 'publisher',
+    publishedAt: '2026-12-12T10:00:00.000Z',
+  };
+
+  assert.ok(scoreArticleRelevance(rbiLiquidity) > scoreArticleRelevance(investorOpinion));
+  assert.equal(selectDiverseArticles([investorOpinion, rbiLiquidity], 2)[0].id, 'rbi-liquidity');
+});
+
+test('RBI debt-market article outranks commodity commentary', () => {
+  const rbiDebt = {
+    id: 'rbi-debt',
+    title: 'RBI government securities auction sets debt-market terms',
+    relevantTopics: ['Debt markets'],
+    eventType: 'policy-or-economic-data',
+    eventSignificance: 'high',
+    articleFreshness: 'fresh',
+    sourceConfidence: 'high',
+    sourceReliability: 'official',
+    publishedAt: '2026-12-12T10:00:00.000Z',
+  };
+  const commodityCommentary = {
+    id: 'commodity-commentary',
+    title: 'Gold commentary suggests commodity prices may rise',
+    relevantTopics: ['Commodities'],
+    eventType: 'general-news',
+    eventSignificance: 'high',
+    articleFreshness: 'fresh',
+    sourceConfidence: 'high',
+    sourceReliability: 'publisher',
+    publishedAt: '2026-12-12T10:00:00.000Z',
+  };
+
+  assert.ok(scoreArticleRelevance(rbiDebt) > scoreArticleRelevance(commodityCommentary));
+  assert.equal(selectDiverseArticles([commodityCommentary, rbiDebt], 2)[0].id, 'rbi-debt');
+});
+
+test('market-news ordering remains deterministic', () => {
+  const articles = [
+    {
+      id: 'rbi',
+      title: 'RBI policy communication',
+      relevantTopics: ['RBI monetary policy'],
+      eventSignificance: 'high',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      sourceReliability: 'official',
+      publishedAt: '2026-12-12T10:00:00.000Z',
+    },
+    {
+      id: 'opinion',
+      title: 'Investor opinion favors gold',
+      relevantTopics: ['Equity markets'],
+      eventSignificance: 'high',
+      articleFreshness: 'fresh',
+      sourceConfidence: 'high',
+      sourceReliability: 'publisher',
+      publishedAt: '2026-12-12T10:00:00.000Z',
+    },
+  ];
+
+  const first = selectDiverseArticles(articles, 2).map((article) => article.id);
+  const second = selectDiverseArticles(articles, 2).map((article) => article.id);
+  assert.deepEqual(first, ['rbi', 'opinion']);
+  assert.deepEqual(second, first);
+});
+
+test('market-news ordering balances topics across equally relevant alternatives', () => {
+  const makeArticle = (id, title, topic, sourceName) => ({
+    id,
+    title,
+    sourceName,
+    relevantTopics: [topic],
+    eventSignificance: 'high',
+    articleFreshness: 'fresh',
+    sourceConfidence: 'high',
+    sourceReliability: 'official',
+    publishedAt: '2026-12-12T10:00:00.000Z',
+  });
+  const articles = [
+    makeArticle('rbi-one', 'RBI policy communication', 'RBI monetary policy', 'RBI'),
+    makeArticle('rbi-two', 'RBI liquidity operation', 'RBI monetary policy', 'RBI'),
+    makeArticle('sebi', 'SEBI regulation update', 'SEBI and fund regulation', 'SEBI'),
+    makeArticle('equity', 'Broad equity market update', 'Equity markets', 'Publisher'),
+  ];
+
+  const selected = selectDiverseArticles(articles, 3);
+  assert.deepEqual(selected.map((article) => article.id), ['rbi-one', 'sebi', 'equity']);
 });
 
 test('regulatory and macro headlines outrank listicles, dividends, buybacks and IPO gossip', () => {
@@ -332,6 +484,75 @@ test('Moneycontrol items with an explicit timezone validate and normalize publis
   assert.equal(result.articles[0].title, "Taking Stock: market holds day's gains");
   assert.equal(result.articles[0].publishedAt, '2026-12-12T10:16:31.000Z');
   assert.equal(result.articles[0].sourceUrl, 'https://www.moneycontrol.com/news/local-markets/taking-stock.html');
+});
+
+test('feed parsing and insight serialization keep article fields plain text and URLs plain', () => {
+  const now = new Date('2026-12-13T00:00:00.000Z');
+  const xml = `<rss><channel><item>
+    <title>&amp;#60;a href=&amp;quot;https://example.com&amp;quot;&amp;#62;RBI changes repo rate&amp;#60;/a&amp;#62;</title>
+    <link><![CDATA[<a href="https://economictimes.indiatimes.com/markets/stocks/news/rbi?utm_source=rss">Read article</a>]]></link>
+    <pubDate>Sat, 12 Dec 2026 15:46:31 +0530</pubDate>
+  </item></channel></rss>`;
+  const [parsedArticle] = parseFeedXml(xml, provider, now.toISOString(), now);
+  const context = {
+    facts: { totals: { currentValue: 1_000 } },
+    marketNews: {
+      articles: [{
+        ...parsedArticle,
+        title: '<strong>RBI changes repo rate</strong>',
+        eventLabel: '<span>Policy or economic data</span>',
+        sourceUrl: `<a href="${parsedArticle.sourceUrl}">Read article</a>`,
+        sources: [{
+          sourceName: parsedArticle.sourceName,
+          sourceUrl: `<a href="${parsedArticle.sourceUrl}">Read article</a>`,
+          publishedAt: parsedArticle.publishedAt,
+        }],
+      }],
+    },
+  };
+  const normalized = portfolioInsightRoute.normalizeInsightPayload({
+    summary: 'A portfolio snapshot.',
+    cards: [{
+      type: 'macro',
+      title: 'Policy update',
+      severity: 'neutral',
+      message: 'A rate development may influence broad debt-market conditions.',
+      sourceIds: [parsedArticle.id],
+    }],
+  }, new Set(), context);
+  const [article] = normalized.marketNews;
+  const [macroCard] = normalized.cards;
+
+  assert.equal(parsedArticle.title, 'RBI changes repo rate');
+  assert.equal(parsedArticle.sourceUrl, 'https://economictimes.indiatimes.com/markets/stocks/news/rbi');
+  assert.equal(article.title, 'RBI changes repo rate');
+  assert.equal(article.eventLabel, 'Policy or economic data');
+  assert.equal(article.sourceUrl, 'https://economictimes.indiatimes.com/markets/stocks/news/rbi');
+  assert.equal(article.sources[0].sourceUrl, 'https://economictimes.indiatimes.com/markets/stocks/news/rbi');
+  assert.equal(macroCard.evidence[0].sourceUrl, 'https://economictimes.indiatimes.com/markets/stocks/news/rbi');
+  assert.doesNotMatch(JSON.stringify(article), /<[^>]+>/);
+  assert.doesNotMatch(JSON.stringify(normalized), /<[^>]+>/);
+});
+
+test('API serialization removes HTML and emits plain source URLs', () => {
+  const serialized = portfolioInsightRoute.sanitizeApiPayload({
+    sourceUrl: '<a href="https://economictimes.indiatimes.com/markets/stocks/news/rbi">Read article</a>',
+    sources: [{
+      sourceUrl: '<a href="https://economictimes.indiatimes.com/markets/stocks/news/rbi">Read article</a>',
+    }],
+    title: '<strong>RBI liquidity operation</strong>',
+    eventLabel: '<span>Policy or economic data</span>',
+    context: {
+      newsSources: ['<b>Reserve Bank of India</b>'],
+    },
+  });
+
+  assert.equal(serialized.sourceUrl, 'https://economictimes.indiatimes.com/markets/stocks/news/rbi');
+  assert.equal(serialized.sources[0].sourceUrl, serialized.sourceUrl);
+  assert.equal(serialized.title, 'RBI liquidity operation');
+  assert.equal(serialized.eventLabel, 'Policy or economic data');
+  assert.equal(serialized.context.newsSources[0], 'Reserve Bank of India');
+  assert.doesNotMatch(JSON.stringify(serialized), /<[^>]+>/);
 });
 
 test('invalid feeds are rejected with exact URL, attribution, and date reasons', () => {
@@ -561,6 +782,63 @@ test('deterministic relevance classification identifies debt and sector topics',
   assert.ok(result.relevantTopics.includes('RBI monetary policy'));
   assert.ok(result.relevantTopics.includes('Interest rates'));
   assert.ok(result.relevantSectors.includes('Banking'));
+  assert.equal(result.macroSignificance, true);
+});
+
+test('macro evidence requires significance or an approved event type', () => {
+  const baseArticle = {
+    title: 'Mutual fund flow update',
+    sourceName: 'The Economic Times',
+    sourceUrl: 'https://economictimes.indiatimes.com/markets/stocks/news/flows',
+    sourceConfidence: 'high',
+    sourceReliability: 'publisher',
+    relevantTopics: ['Mutual fund flows'],
+  };
+
+  assert.equal(isMacroMarketArticle({
+    ...baseArticle,
+    eventType: 'general-news',
+    macroSignificance: true,
+  }), true);
+  assert.equal(isMacroMarketArticle({
+    ...baseArticle,
+    eventType: 'general-news',
+    macroSignificance: false,
+  }), false);
+  assert.equal(isMacroMarketArticle({
+    ...baseArticle,
+    eventType: 'macro-event',
+    macroSignificance: false,
+  }), true);
+});
+
+test('RBI HTTP links normalize to HTTPS and validate without weakening global URL rules', () => {
+  const now = new Date('2026-12-13T00:00:00.000Z');
+  const xml = `<rss><channel>${feedItem({
+    title: 'RBI announces monetary policy repo rate decision',
+    url: 'http://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=64030',
+    date: 'Sat, 12 Dec 2026 10:00:00',
+  })}</channel></rss>`;
+  const result = parseFeedXmlDetailed(xml, rbiProvider, now.toISOString(), now);
+
+  assert.equal(result.validatedArticleCount, 1);
+  assert.equal(result.articles[0].sourceUrl, 'https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=64030');
+  assert.deepEqual(result.rejectionReasons, {});
+});
+
+test('macro evidence gate rejects weak topics even when event type is approved', () => {
+  assert.equal(hasQualifyingMacroEvidence({
+    title: 'Dividend growth stocks',
+    relevantTopics: ['Mutual fund flows'],
+    eventType: 'policy-or-economic-data',
+    macroSignificance: false,
+  }), false);
+  assert.equal(hasQualifyingMacroEvidence({
+    title: 'Dividend growth stocks',
+    relevantTopics: ['Equity markets'],
+    eventType: 'policy-or-economic-data',
+    macroSignificance: false,
+  }), false);
 });
 
 test('prompt-injection-like article text is sanitized', () => {
