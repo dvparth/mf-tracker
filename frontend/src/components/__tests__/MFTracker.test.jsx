@@ -85,8 +85,13 @@ describe('MFTracker', () => {
                             staleData: false,
                             limitations: []
                         },
-                        provider: 'github',
-                        model: 'openai/gpt-4.1',
+                        context: {
+                            factsIncluded: true,
+                            ruleBasedFallback: true,
+                            categoryInference: true
+                        },
+                        provider: 'portfolio-rules',
+                        model: 'deterministic-fallback',
                         portfolioHash: 'testhash'
                     })
                 });
@@ -105,6 +110,7 @@ describe('MFTracker', () => {
 
         // Summary header (owner name) should be present
         expect(screen.getByText(/Test User/i)).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByText('Rule-based fallback')).toBeInTheDocument());
 
         await waitFor(() => expect(screen.getByText(/Test market update/i)).toBeInTheDocument());
         expect(screen.getByRole('link', { name: /Test market update/i })).toHaveAttribute(
@@ -124,5 +130,42 @@ describe('MFTracker', () => {
 
         // restore fetch
         global.fetch = originalFetch;
+    });
+
+    test('shows a safe retry message when AI insights are rate-limited', async () => {
+        const originalFetch = global.fetch;
+        global.fetch = vi.fn((input) => {
+            if (typeof input === 'string' && input.endsWith('/user/holdings')) {
+                return Promise.resolve({
+                    ok: true,
+                    json: () => Promise.resolve({
+                        holdings: schemes.map(s => ({ scheme_code: s.scheme_code, principal: s.principal, unit: s.unit }))
+                    })
+                });
+            }
+            if (typeof input === 'string' && input.endsWith('/api/portfolioInsight')) {
+                return Promise.resolve({
+                    ok: false,
+                    status: 429,
+                    headers: { get: () => '30' },
+                    json: () => Promise.resolve({
+                        error: 'Unable to generate portfolio insight.',
+                        message: 'Please try again in about 30 seconds.',
+                        retryAfterSeconds: 30
+                    })
+                });
+            }
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        });
+
+        try {
+            render(<MFTracker user={{ name: 'Test User', email: 'test@example.com' }} />);
+            const alert = await screen.findByRole('alert');
+            expect(alert).toHaveTextContent(/AI insights are temporarily rate-limited/i);
+            expect(alert).toHaveTextContent(/30 seconds/i);
+            expect(alert).not.toHaveTextContent(/Groq request failed|TPM|org_01/i);
+        } finally {
+            global.fetch = originalFetch;
+        }
     });
 });

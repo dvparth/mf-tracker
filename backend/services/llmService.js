@@ -79,6 +79,22 @@ function getGroqModel(modelOverride = null) {
   return modelOverride || process.env.GROQ_MODEL || DEFAULT_GROQ_MODEL;
 }
 
+function getRetryAfterSeconds(message, retryAfterHeader) {
+  const headerSeconds = Number(retryAfterHeader);
+  if (Number.isFinite(headerSeconds) && headerSeconds > 0) {
+    return Math.min(3600, Math.ceil(headerSeconds));
+  }
+  if (retryAfterHeader) {
+    const headerDate = Date.parse(retryAfterHeader);
+    if (Number.isFinite(headerDate)) {
+      return Math.min(3600, Math.max(1, Math.ceil((headerDate - Date.now()) / 1000)));
+    }
+  }
+
+  const match = String(message || '').match(/try again in\s+(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)/i);
+  return match ? Math.min(3600, Math.max(1, Math.ceil(Number(match[1])))) : null;
+}
+
 function buildPortfolioPrompt(portfolioDetails) {
   const portfolioJson = buildModelContext(portfolioDetails);
   return [
@@ -177,14 +193,24 @@ async function callGroqModel({
   let data;
   try {
     data = JSON.parse(text);
-  } catch (e) {
-    throw new Error(`Groq returned invalid JSON (${response.status}).`);
+  } catch {
+    const error = new Error(`Groq returned an invalid response (${response.status}).`);
+    error.status = 502;
+    throw error;
   }
 
   if (!response.ok) {
-    const message = data?.error?.message || data?.message || JSON.stringify(data);
-    const error = new Error(`Groq request failed (${response.status}): ${message}`);
-    error.status = response.status;
+    const providerMessage = data?.error?.message || data?.message || '';
+    const error = new Error(`Groq request failed (${response.status}).`);
+    error.status = response.status === 429
+      ? 429
+      : response.status >= 400 && response.status < 500
+        ? 502
+        : response.status;
+    if (response.status === 429) {
+      const retryAfterHeader = response.headers?.get?.('retry-after');
+      error.retryAfterSeconds = getRetryAfterSeconds(providerMessage, retryAfterHeader);
+    }
     throw error;
   }
 
@@ -209,4 +235,5 @@ module.exports = {
   buildPortfolioSystemPrompt,
   buildModelContext,
   isGroqConfigured,
+  getRetryAfterSeconds,
 };

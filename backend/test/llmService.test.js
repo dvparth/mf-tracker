@@ -19,10 +19,13 @@ async function withMockGroq(fetchMock, callback) {
   }
 }
 
-function jsonResponse(status, payload) {
+function jsonResponse(status, payload, responseHeaders = {}) {
   return {
     status,
     ok: status >= 200 && status < 300,
+    headers: {
+      get: (name) => responseHeaders[name.toLowerCase()] || null,
+    },
     text: async () => JSON.stringify(payload),
   };
 }
@@ -50,18 +53,57 @@ test('Groq retries JSON-mode validation failures without constrained output mode
   });
 });
 
-test('Groq does not retry unrelated client errors', async () => {
+test('a failed JSON-mode retry maps provider 400 to a generic upstream error', async () => {
+  let requestCount = 0;
+  await withMockGroq(async () => {
+    requestCount += 1;
+    return requestCount === 1
+      ? jsonResponse(400, { error: { message: 'Failed to validate JSON.' } })
+      : jsonResponse(400, {
+        error: {
+          message: 'Provider details must not reach the caller.',
+          failed_generation: 'invalid output',
+        },
+      });
+  }, async () => {
+    await assert.rejects(callGroqModel({ prompt: 'Return valid JSON.' }), (error) => {
+      assert.equal(error.status, 502);
+      assert.equal(error.message, 'Groq request failed (400).');
+      assert.doesNotMatch(error.message, /Provider details/);
+      return true;
+    });
+    assert.equal(requestCount, 2);
+  });
+});
+
+test('unrelated Groq client errors are not retried and are mapped to 502', async () => {
   let requestCount = 0;
   await withMockGroq(async () => {
     requestCount += 1;
     return jsonResponse(400, { error: { message: 'Invalid API parameter.' } });
   }, async () => {
     await assert.rejects(callGroqModel({ prompt: 'Return valid JSON.' }), (error) => {
-      assert.equal(error.status, 400);
-      assert.match(error.message, /Invalid API parameter/);
+      assert.equal(error.status, 502);
+      assert.equal(error.message, 'Groq request failed (400).');
       return true;
     });
     assert.equal(requestCount, 1);
+  });
+});
+
+test('Groq rate limits expose a safe retry delay without provider details', async () => {
+  await withMockGroq(async () => jsonResponse(429, {
+    error: {
+      message: 'TPM limit reached for organization private-org. Try again in 29.535s.',
+    },
+  }, { 'retry-after': '30' }), async () => {
+    await assert.rejects(callGroqModel({ prompt: 'Return valid JSON.' }), (error) => {
+      assert.equal(error.status, 429);
+      assert.equal(error.retryAfterSeconds, 30);
+      assert.equal(error.message, 'Groq request failed (429).');
+      assert.doesNotMatch(error.message, /private-org|TPM/);
+      return true;
+    });
   });
 });
 

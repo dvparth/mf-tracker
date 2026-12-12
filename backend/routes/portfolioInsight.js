@@ -268,6 +268,77 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedConte
   return { summary, cards, marketOverview, marketNews: trustedNews, dataQuality };
 }
 
+function buildPortfolioFallback(enrichedContext) {
+  const facts = enrichedContext?.facts || {};
+  const totals = facts.totals || {};
+  const cards = [];
+  const hasNumber = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
+  const formatRupees = (value) => new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 0,
+  }).format(Number(value));
+
+  if (hasNumber(totals.currentValue) && hasNumber(totals.investedAmount) && hasNumber(totals.totalProfitLoss)) {
+    const returnPct = hasNumber(totals.totalReturnPct)
+      ? Number(totals.totalReturnPct)
+      : Number(totals.investedAmount)
+        ? (Number(totals.totalProfitLoss) / Number(totals.investedAmount)) * 100
+        : null;
+    const returnText = returnPct === null ? '' : ` (${returnPct.toFixed(1)}% of invested amount)`;
+    cards.push({
+      type: 'performance',
+      title: 'Calculated portfolio position',
+      severity: Number(totals.totalProfitLoss) > 0 ? 'positive' : Number(totals.totalProfitLoss) < 0 ? 'caution' : 'neutral',
+      message: `Current value is ${formatRupees(totals.currentValue)} against ${formatRupees(totals.investedAmount)} invested; P/L is ${formatRupees(totals.totalProfitLoss)}${returnText}. Review the period and NAV freshness before comparing performance.`,
+      relatedSchemes: [],
+    });
+  }
+
+  const concentration = facts.concentration || {};
+  if (hasNumber(concentration.largestAllocationPct) && concentration.largestSchemeName) {
+    const allocationPct = Number(concentration.largestAllocationPct);
+    cards.push({
+      type: 'concentration',
+      title: 'Largest holding weight',
+      severity: allocationPct >= 40 ? 'caution' : 'neutral',
+      message: `${String(concentration.largestSchemeName).slice(0, 120)} represents ${allocationPct.toFixed(1)}% of calculated portfolio value. Review whether this concentration matches your investment horizon and risk tolerance.`,
+      relatedSchemes: hasNumber(concentration.largestSchemeCode) ? [Number(concentration.largestSchemeCode)] : [],
+    });
+  }
+
+  const largestCategory = Array.isArray(facts.categoryExposure) ? facts.categoryExposure[0] : null;
+  if (largestCategory && hasNumber(largestCategory.allocationPct) && largestCategory.category) {
+    cards.push({
+      type: 'risk',
+      title: 'Approximate category exposure',
+      severity: 'neutral',
+      message: `${String(largestCategory.category).slice(0, 60)} is approximately ${Number(largestCategory.allocationPct).toFixed(1)}% of the portfolio, inferred from scheme names. Verify classifications and review the mix against your target allocation.`,
+      relatedSchemes: [],
+    });
+  }
+
+  if (!cards.length) return null;
+  return {
+    summary: 'AI insight cards were unavailable, so these rule-based observations use calculated portfolio values only.',
+    marketOverview: {
+      headline: 'Portfolio data review',
+      asOf: enrichedContext?.marketContext?.fetchedAt || null,
+      marketMood: 'neutral',
+    },
+    cards,
+    dataQuality: {
+      portfolioAsOf: facts.asOfDate || null,
+      newsAsOf: enrichedContext?.marketNews?.fetchedAt || null,
+      staleData: false,
+      limitations: [
+        'Rule-based fallback used because the AI response did not include cards.',
+        ...(enrichedContext?.contextNotes || []),
+      ].slice(0, 10),
+    },
+  };
+}
+
 router.post('/', async (req, res) => {
   try {
     const { portfolio, refresh } = req.body;
@@ -296,8 +367,17 @@ router.post('/', async (req, res) => {
     const systemPrompt = buildPortfolioSystemPrompt();
     const insightResult = await callGroqModel({ prompt, systemPrompt });
     const submittedSchemeCodes = new Set(portfolioDetails.schemes.map((scheme) => scheme.scheme_code));
+    let rawInsight = parseModelJson(insightResult.reply);
+    let ruleBasedFallback = false;
+    if (!Array.isArray(rawInsight?.cards) || rawInsight.cards.length === 0) {
+      const fallbackInsight = buildPortfolioFallback(enrichedContext);
+      if (fallbackInsight) {
+        rawInsight = fallbackInsight;
+        ruleBasedFallback = true;
+      }
+    }
     const parsedInsight = normalizeInsightPayload(
-      parseModelJson(insightResult.reply),
+      rawInsight,
       submittedSchemeCodes,
       enrichedContext,
     );
@@ -308,8 +388,8 @@ router.post('/', async (req, res) => {
       cards: parsedInsight.cards,
       marketNews: parsedInsight.marketNews,
       dataQuality: parsedInsight.dataQuality,
-      provider: insightResult.provider,
-      model: insightResult.model,
+      provider: ruleBasedFallback ? 'portfolio-rules' : insightResult.provider,
+      model: ruleBasedFallback ? 'deterministic-fallback' : insightResult.model,
       portfolioHash,
       context: {
         factsIncluded: true,
@@ -319,6 +399,7 @@ router.post('/', async (req, res) => {
         newsIncluded: Boolean(enrichedContext.marketNews?.included),
         newsSources: (enrichedContext.marketNews?.articles || []).map((article) => article.sourceName),
         newsFetchedAt: enrichedContext.marketNews?.fetchedAt || null,
+        ruleBasedFallback,
         categoryInference: true,
       },
     };
@@ -329,7 +410,17 @@ router.post('/', async (req, res) => {
     console.error('[portfolioInsight] error', error);
 
     const status = error?.status && Number.isInteger(error.status) ? error.status : 500;
-    const safeMessage = status === 400
+    const retryAfterSeconds = status === 429 && Number.isFinite(error?.retryAfterSeconds)
+      ? Math.min(3600, Math.max(1, Math.ceil(error.retryAfterSeconds)))
+      : null;
+    if (retryAfterSeconds) {
+      res.set('Retry-After', String(retryAfterSeconds));
+    }
+    const safeMessage = status === 429
+      ? retryAfterSeconds
+        ? `AI insights are temporarily rate-limited. Please try again in about ${retryAfterSeconds} seconds.`
+        : 'AI insights are temporarily rate-limited. Please try again shortly.'
+      : status === 400
       ? error.message
       : status === 502
         ? 'AI insights returned an unexpected response. Please try again later.'
@@ -339,10 +430,12 @@ router.post('/', async (req, res) => {
     return res.status(status >= 400 && status < 600 ? status : 500).json({
       error: 'Unable to generate portfolio insight.',
       message: safeMessage,
+      ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
     });
   }
 });
 
 router.normalizeInsightPayload = normalizeInsightPayload;
+router.buildPortfolioFallback = buildPortfolioFallback;
 router.parseModelJson = parseModelJson;
 module.exports = router;

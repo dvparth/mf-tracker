@@ -105,6 +105,52 @@ test('AI response rejects unknown source IDs and incorrect scheme IDs', () => {
   assert.deepEqual(normalized.cards[0].sourceIds, []);
 });
 
+test('empty AI cards produce factual rule-based portfolio observations', () => {
+  const context = {
+    facts: {
+      asOfDate: '10-12-2026',
+      totals: {
+        currentValue: 1256903,
+        investedAmount: 1130387,
+        totalProfitLoss: 126516,
+        totalReturnPct: 11.19,
+      },
+      concentration: {
+        largestSchemeCode: 147946,
+        largestSchemeName: 'Example Small Cap Fund',
+        largestAllocationPct: 32.96,
+      },
+      categoryExposure: [{
+        category: 'Small Cap',
+        allocationPct: 32.96,
+      }],
+    },
+    marketContext: { fetchedAt: '2026-12-12T12:00:00Z' },
+    marketNews: { fetchedAt: '2026-12-12T12:00:00Z', articles: [] },
+    contextNotes: ['Categories are inferred from fund names.'],
+  };
+  const fallback = portfolioInsightRoute.buildPortfolioFallback(context);
+  const normalized = portfolioInsightRoute.normalizeInsightPayload(
+    fallback,
+    new Set([147946]),
+    context,
+  );
+
+  assert.equal(normalized.cards.length, 3);
+  assert.match(normalized.summary, /rule-based observations/i);
+  assert.match(normalized.cards[0].message, /₹12,56,903/);
+  assert.deepEqual(normalized.cards[1].relatedSchemes, [147946]);
+  assert.match(normalized.cards[2].message, /inferred from scheme names/i);
+  assert.doesNotMatch(normalized.cards.map((card) => card.message).join(' '), /\b(buy|sell|redeem)\b/i);
+});
+
+test('rule-based fallback is unavailable when no calculated portfolio facts exist', () => {
+  assert.equal(
+    portfolioInsightRoute.buildPortfolioFallback({ facts: { totals: {} } }),
+    null,
+  );
+});
+
 test('AI prompt compacts portfolio and news context within a bounded payload', () => {
   const context = {
     portfolio: {

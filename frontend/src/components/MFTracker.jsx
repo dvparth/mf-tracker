@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
+import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import CircularProgress from '@mui/material/CircularProgress';
 import Button from '@mui/material/Button';
@@ -139,14 +140,21 @@ export default function MFTracker({ user, demo = false }) {
                 const data = await response.json();
                 setAiInsight(data);
             } else {
-                // Handle error responses with specific messages
                 const errorData = await response.json().catch(() => ({}));
-                const errorMessage = errorData.message || errorData.error || 'Failed to load AI summary';
+                const retryAfterSeconds = Number(
+                    errorData.retryAfterSeconds || response.headers?.get?.('Retry-After')
+                );
+                const rateLimited = response.status === 429;
+                const errorMessage = rateLimited
+                    ? (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+                        ? `Please try again in about ${Math.ceil(retryAfterSeconds)} seconds.`
+                        : 'Please try again shortly.')
+                    : errorData.message || errorData.error || 'Failed to load AI summary';
 
-                setAiError(errorMessage);
+                setAiError({ message: errorMessage, rateLimited });
             }
-        } catch (err) {
-            setAiError('Error loading AI summary');
+        } catch {
+            setAiError({ message: 'Error loading AI summary', rateLimited: false });
         } finally {
             setAiLoading(false);
             setAiRefreshing(false);
@@ -602,6 +610,7 @@ export default function MFTracker({ user, demo = false }) {
                                 <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 1.5 }}>
                                     {aiInsight.context.factsIncluded ? <Chip size="small" label="Portfolio data checked" sx={{ fontWeight: 800 }} /> : null}
                                     {aiInsight.context.marketContextIncluded ? <Chip size="small" color="primary" label="Market context included" sx={{ fontWeight: 800 }} /> : null}
+                                    {aiInsight.context.ruleBasedFallback ? <Chip size="small" color="warning" label="Rule-based fallback" sx={{ fontWeight: 800 }} /> : null}
                                     {aiInsight.context.categoryInference ? (
                                         <Tooltip title="Fund categories are inferred from fund names where exact category metadata is unavailable.">
                                             <Chip size="small" label="Categories inferred" sx={{ fontWeight: 800 }} />
@@ -618,7 +627,14 @@ export default function MFTracker({ user, demo = false }) {
                             ) : null}
 
                             {aiError ? (
-                                <Typography sx={{ fontSize: 14, color: 'error.main', lineHeight: 1.45, mb: aiInsight ? 1 : 0 }}>{aiError}</Typography>
+                                <Alert
+                                    severity={aiError.rateLimited ? 'warning' : 'error'}
+                                    role="alert"
+                                    sx={{ mb: aiInsight ? 1 : 0, fontSize: 14, lineHeight: 1.45 }}
+                                >
+                                    {aiError.rateLimited ? <strong>AI insights are temporarily rate-limited. </strong> : null}
+                                    {aiError.message}
+                                </Alert>
                             ) : null}
 
                             {aiInsight?.summary ? (
