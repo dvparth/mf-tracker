@@ -14,8 +14,10 @@ const MAX_CACHE_ENTRIES = 50;
 const MAX_SCHEMES = 50;
 const MAX_STRING_LENGTH = 180;
 const MAX_AMOUNT = 1_000_000_000_000;
-const CARD_TYPES = new Set(['performance', 'concentration', 'risk', 'watchpoint']);
+const CARD_TYPES = new Set(['performance', 'concentration', 'risk', 'marketNews', 'action', 'watchpoint']);
 const SEVERITIES = new Set(['positive', 'neutral', 'caution']);
+const CONFIDENCE = new Set(['high', 'medium', 'low']);
+const MAX_CARD_TEXT = 800;
 
 function validationError(message) {
   const error = new Error(message);
@@ -143,7 +145,7 @@ function parseModelJson(rawText) {
   throw error;
 }
 
-function normalizeInsightPayload(rawPayload, submittedSchemeCodes) {
+function normalizeInsightPayload(rawPayload, submittedSchemeCodes, enrichedContext) {
   if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
     const error = new Error('AI response did not match the expected insight schema.');
     error.status = 502;
@@ -156,12 +158,13 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes) {
   if (summary.length > 500) {
     throw Object.assign(new Error('AI response exceeded the allowed field length.'), { status: 502 });
   }
-  const cardsRaw = Array.isArray(rawPayload.cards) ? rawPayload.cards : [];
-  if (cardsRaw.length !== 3) {
-    const error = new Error('AI response did not include exactly three cards.');
-    error.status = 502;
-    throw error;
+  const cardsRaw = Array.isArray(rawPayload.cards) ? rawPayload.cards.slice(0, 5) : [];
+  if (cardsRaw.length < 1 || cardsRaw.length > 5) {
+    throw Object.assign(new Error('AI response did not include 1-5 cards.'), { status: 502 });
   }
+  const trustedArticles = new Map(
+    (enrichedContext?.marketNews?.articles || []).map((article) => [article.id, article]),
+  );
   const cards = cardsRaw.map((card) => {
     if (!card || typeof card !== 'object' || Array.isArray(card)) {
       throw Object.assign(new Error('AI response did not match the expected insight schema.'), { status: 502 });
@@ -169,10 +172,17 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes) {
     if (!CARD_TYPES.has(card.type) || !SEVERITIES.has(card.severity)) {
       throw Object.assign(new Error('AI response did not match the expected insight schema.'), { status: 502 });
     }
-    if (typeof card.title !== 'string' || typeof card.message !== 'string') {
+    if (typeof card.title !== 'string') {
       throw Object.assign(new Error('AI response did not match the expected insight schema.'), { status: 502 });
     }
-    if (card.title.length > 120 || card.message.length > 1000) {
+    const legacyMessage = typeof card.message === 'string' ? card.message : '';
+    const whatHappened = typeof card.whatHappened === 'string' ? card.whatHappened.trim() : '';
+    const whyItMatters = typeof card.whyItMatters === 'string' ? card.whyItMatters.trim() : '';
+    const portfolioImpact = typeof card.portfolioImpact === 'string' ? card.portfolioImpact.trim() : '';
+    const recommendedReview = typeof card.recommendedReview === 'string' ? card.recommendedReview.trim() : '';
+    const message = legacyMessage || [whatHappened, whyItMatters, portfolioImpact, recommendedReview]
+      .filter(Boolean).join(' ');
+    if (card.title.length > 120 || message.length > 1000) {
       throw Object.assign(new Error('AI response exceeded the allowed field length.'), { status: 502 });
     }
     const type = card.type;
@@ -184,14 +194,23 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes) {
         .filter((code, index, codes) => codes.indexOf(code) === index)
       : [];
 
+    const sourceIds = Array.isArray(card.sourceIds)
+      ? card.sourceIds.map(String).filter((id) => trustedArticles.has(id)).slice(0, 3)
+      : [];
     return {
       type,
       title: typeof card?.title === 'string' && card.title.trim()
         ? card.title.trim().slice(0, 120)
         : 'Portfolio observation',
       severity,
-      message: typeof card?.message === 'string' ? card.message.trim().slice(0, 1_000) : '',
+      message: message.slice(0, 1_000),
+      whatHappened: whatHappened.slice(0, MAX_CARD_TEXT),
+      whyItMatters: whyItMatters.slice(0, MAX_CARD_TEXT),
+      portfolioImpact: portfolioImpact.slice(0, MAX_CARD_TEXT),
+      recommendedReview: recommendedReview.slice(0, MAX_CARD_TEXT),
       relatedSchemes,
+      sourceIds,
+      confidence: CONFIDENCE.has(card.confidence) ? card.confidence : 'medium',
     };
   }).filter((card) => card.message);
 
@@ -201,7 +220,52 @@ function normalizeInsightPayload(rawPayload, submittedSchemeCodes) {
     throw error;
   }
 
-  return { summary, cards };
+  const trustedNews = (enrichedContext?.marketNews?.articles || []).slice(0, 10).map((article) => ({
+    id: article.id,
+    title: cleanString(article.title, 240) || 'Market update',
+    sourceName: cleanString(article.sourceName, 100) || 'News source',
+    sourceUrl: article.sourceUrl,
+    publishedAt: article.publishedAt,
+    relevance: cleanString(article.relevance, 300) || 'Potential market-wide relevance.',
+  }));
+
+  const rawOverview = rawPayload.marketOverview;
+  const marketOverview = rawOverview && typeof rawOverview === 'object'
+    ? {
+        headline: cleanString(rawOverview.headline, 180) || 'Market overview unavailable',
+        asOf: typeof rawOverview.asOf === 'string' ? rawOverview.asOf : enrichedContext?.marketContext?.fetchedAt || null,
+        marketMood: ['positive', 'neutral', 'cautious', 'mixed'].includes(rawOverview.marketMood)
+          ? rawOverview.marketMood
+          : 'neutral',
+      }
+    : {
+        headline: 'Portfolio analysis',
+        asOf: enrichedContext?.marketContext?.fetchedAt || null,
+        marketMood: 'neutral',
+      };
+
+  const rawQuality = rawPayload.dataQuality;
+  const dataQuality = rawQuality && typeof rawQuality === 'object'
+    ? {
+        portfolioAsOf: typeof rawQuality.portfolioAsOf === 'string'
+          ? rawQuality.portfolioAsOf
+          : enrichedContext?.facts?.asOfDate || null,
+        newsAsOf: typeof rawQuality.newsAsOf === 'string'
+          ? rawQuality.newsAsOf
+          : enrichedContext?.marketNews?.fetchedAt || null,
+        staleData: rawQuality.staleData === true,
+        limitations: Array.isArray(rawQuality.limitations)
+          ? rawQuality.limitations.map((item) => cleanString(item, 180)).filter(Boolean).slice(0, 10)
+          : [],
+      }
+    : {
+        portfolioAsOf: enrichedContext?.facts?.asOfDate || null,
+        newsAsOf: enrichedContext?.marketNews?.fetchedAt || null,
+        staleData: false,
+        limitations: enrichedContext?.contextNotes || [],
+      };
+
+  return { summary, cards, marketOverview, marketNews: trustedNews, dataQuality };
 }
 
 router.post('/', async (req, res) => {
@@ -214,10 +278,6 @@ router.post('/', async (req, res) => {
 
     const portfolioHash = getPortfolioHash(portfolioDetails);
     const cacheDate = new Date().toISOString().slice(0, 10);
-    const cacheKey = `${req.user.id}:${portfolioHash}:${cacheDate}`;
-    if (!refresh && insightCache.has(cacheKey)) {
-      return res.json(insightCache.get(cacheKey));
-    }
 
     if (!isGroqConfigured()) {
       return res.status(503).json({
@@ -227,15 +287,27 @@ router.post('/', async (req, res) => {
     }
 
     const enrichedContext = await buildEnrichedPortfolioContext(portfolioDetails);
+    const newsCacheVersion = enrichedContext.marketNews?.fetchedAt || 'news-empty';
+    const freshCacheKey = `${req.user.id}:${portfolioHash}:${cacheDate}:${newsCacheVersion}`;
+    if (!refresh && insightCache.has(freshCacheKey)) {
+      return res.json(insightCache.get(freshCacheKey));
+    }
     const prompt = buildPortfolioPrompt(enrichedContext);
     const systemPrompt = buildPortfolioSystemPrompt();
     const insightResult = await callGroqModel({ prompt, systemPrompt });
     const submittedSchemeCodes = new Set(portfolioDetails.schemes.map((scheme) => scheme.scheme_code));
-    const parsedInsight = normalizeInsightPayload(parseModelJson(insightResult.reply), submittedSchemeCodes);
+    const parsedInsight = normalizeInsightPayload(
+      parseModelJson(insightResult.reply),
+      submittedSchemeCodes,
+      enrichedContext,
+    );
 
     const responseBody = {
       summary: parsedInsight.summary,
+      marketOverview: parsedInsight.marketOverview,
       cards: parsedInsight.cards,
+      marketNews: parsedInsight.marketNews,
+      dataQuality: parsedInsight.dataQuality,
       provider: insightResult.provider,
       model: insightResult.model,
       portfolioHash,
@@ -244,10 +316,13 @@ router.post('/', async (req, res) => {
         marketContextIncluded: Boolean(enrichedContext.marketContext?.included),
         marketSources: enrichedContext.marketContext?.sources || [],
         marketFetchedAt: enrichedContext.marketContext?.fetchedAt || null,
+        newsIncluded: Boolean(enrichedContext.marketNews?.included),
+        newsSources: (enrichedContext.marketNews?.articles || []).map((article) => article.sourceName),
+        newsFetchedAt: enrichedContext.marketNews?.fetchedAt || null,
         categoryInference: true,
       },
     };
-    setCachedInsight(cacheKey, responseBody);
+    setCachedInsight(freshCacheKey, responseBody);
 
     return res.json(responseBody);
   } catch (error) {
@@ -268,4 +343,6 @@ router.post('/', async (req, res) => {
   }
 });
 
+router.normalizeInsightPayload = normalizeInsightPayload;
+router.parseModelJson = parseModelJson;
 module.exports = router;

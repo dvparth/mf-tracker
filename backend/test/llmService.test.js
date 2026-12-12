@@ -1,0 +1,91 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  callGroqModel,
+  buildPortfolioPrompt,
+} = require('../services/llmService');
+
+async function withMockGroq(fetchMock, callback) {
+  const originalFetch = global.fetch;
+  const originalApiKey = process.env.GROQ_API_KEY;
+  process.env.GROQ_API_KEY = 'test-key';
+  global.fetch = fetchMock;
+  try {
+    await callback();
+  } finally {
+    global.fetch = originalFetch;
+    if (originalApiKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = originalApiKey;
+  }
+}
+
+function jsonResponse(status, payload) {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    text: async () => JSON.stringify(payload),
+  };
+}
+
+test('Groq retries JSON-mode validation failures without constrained output mode', async () => {
+  const requests = [];
+  await withMockGroq(async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    if (requests.length === 1) {
+      return jsonResponse(400, {
+        error: { message: 'Failed to validate JSON. Please adjust your prompt.' },
+      });
+    }
+    return jsonResponse(200, {
+      model: 'test-model',
+      choices: [{ message: { content: '{"summary":"ok","cards":[]}' } }],
+    });
+  }, async () => {
+    const result = await callGroqModel({ prompt: 'Return valid JSON.' });
+    assert.equal(result.reply, '{"summary":"ok","cards":[]}');
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].max_completion_tokens, 1800);
+    assert.deepEqual(requests[0].response_format, { type: 'json_object' });
+    assert.equal(Object.prototype.hasOwnProperty.call(requests[1], 'response_format'), false);
+  });
+});
+
+test('Groq does not retry unrelated client errors', async () => {
+  let requestCount = 0;
+  await withMockGroq(async () => {
+    requestCount += 1;
+    return jsonResponse(400, { error: { message: 'Invalid API parameter.' } });
+  }, async () => {
+    await assert.rejects(callGroqModel({ prompt: 'Return valid JSON.' }), (error) => {
+      assert.equal(error.status, 400);
+      assert.match(error.message, /Invalid API parameter/);
+      return true;
+    });
+    assert.equal(requestCount, 1);
+  });
+});
+
+test('Groq length finish reason surfaces a bounded-output error', async () => {
+  await withMockGroq(async () => jsonResponse(200, {
+    choices: [{ message: { content: '' }, finish_reason: 'length' }],
+  }), async () => {
+    await assert.rejects(callGroqModel({ prompt: 'Return valid JSON.' }), (error) => {
+      assert.equal(error.status, 502);
+      assert.match(error.message, /finish reason: length/);
+      return true;
+    });
+  });
+});
+
+test('portfolio prompt leaves trusted market-news output to the backend', () => {
+  const prompt = buildPortfolioPrompt({
+    facts: { totals: {}, categoryExposure: [], largestHoldings: [] },
+    marketNews: {
+      included: true,
+      articles: [{ id: 'trusted-1', title: 'Market headline', summary: 'A verified report.' }],
+    },
+  });
+  assert.match(prompt, /backend adds trusted marketNews records/i);
+  assert.match(prompt, /"articles":\[\{"id":"trusted-1"/);
+  assert.doesNotMatch(prompt, /"marketNews":\[\{/);
+});

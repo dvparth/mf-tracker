@@ -20,6 +20,8 @@ const typeLabel = {
     performance: 'Performance',
     concentration: 'Concentration',
     risk: 'Risk',
+    marketNews: 'Market News',
+    action: 'Review',
     watchpoint: 'Watchpoint'
 };
 
@@ -29,8 +31,13 @@ export default function InsightCard({ card, relatedNames = [] }) {
     const tone = severity === 'positive' ? 'success.main' : severity === 'caution' ? 'warning.main' : 'primary.main';
     const toneKey = severity === 'positive' ? 'success' : severity === 'caution' ? 'warning' : 'primary';
     const message = card?.message || '';
-    const shortMessage = message.length > 96 ? `${message.slice(0, 94).trim()}...` : message;
-    const hasMore = message.length > 96 || relatedNames.length > 0;
+    const whyItMatters = card?.whyItMatters || '';
+    const portfolioImpact = card?.portfolioImpact || '';
+    const recommendedReview = card?.recommendedReview || '';
+    const combinedMessage = [card?.whatHappened, whyItMatters, portfolioImpact, recommendedReview]
+        .filter(Boolean).join(' ') || message;
+    const shortMessage = combinedMessage.length > 96 ? `${combinedMessage.slice(0, 94).trim()}...` : combinedMessage;
+    const hasMore = combinedMessage.length > 96 || relatedNames.length > 0 || Boolean(recommendedReview);
 
     return (
         <Box sx={(theme) => ({
@@ -67,6 +74,26 @@ export default function InsightCard({ card, relatedNames = [] }) {
                     <Typography sx={{ color: 'text.secondary', fontSize: 12.8, lineHeight: 1.5 }}>{expanded ? message : shortMessage}</Typography>
                     <Collapse in={expanded} timeout="auto" unmountOnExit>
                         <Box sx={(theme) => ({ mt: 1, pt: 1, borderTop: `1px solid ${alpha(theme.palette.divider, 0.72)}` })}>
+                            {card?.whatHappened ? (
+                                <Typography sx={{ color: 'text.secondary', fontSize: 12, mb: 0.75 }}>
+                                    <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>What happened:</Box> {card.whatHappened}
+                                </Typography>
+                            ) : null}
+                            {whyItMatters ? (
+                                <Typography sx={{ color: 'text.secondary', fontSize: 12, mb: 0.75 }}>
+                                    <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>Why it matters:</Box> {whyItMatters}
+                                </Typography>
+                            ) : null}
+                            {portfolioImpact ? (
+                                <Typography sx={{ color: 'text.secondary', fontSize: 12, mb: 0.75 }}>
+                                    <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>Portfolio impact:</Box> {portfolioImpact}
+                                </Typography>
+                            ) : null}
+                            {recommendedReview ? (
+                                <Typography sx={{ color: 'text.secondary', fontSize: 12, mb: 0.75 }}>
+                                    <Box component="span" sx={{ color: 'text.primary', fontWeight: 800 }}>Review next:</Box> {recommendedReview}
+                                </Typography>
+                            ) : null}
                             {relatedNames.length ? (
                                 <Typography sx={{ color: 'text.secondary', fontSize: 12 }}>
                                     Related funds: <Box component="span" sx={{ color: 'text.primary', fontWeight: 700 }}>{relatedNames.join(', ')}</Box>

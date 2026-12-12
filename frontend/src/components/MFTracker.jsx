@@ -625,6 +625,30 @@ export default function MFTracker({ user, demo = false }) {
                                 <Typography sx={{ fontSize: { xs: 14.5, sm: 15.5 }, color: 'text.primary', lineHeight: 1.55, fontWeight: 620, mb: 1.35, maxWidth: 920 }}>{aiInsight.summary}</Typography>
                             ) : null}
 
+                            {aiInsight?.marketOverview ? (
+                                <Box sx={{ mb: 1.25, p: 1.25, borderRadius: 2, border: '1px solid', borderColor: 'divider', bgcolor: 'rgba(255,255,255,0.45)' }}>
+                                    <Typography sx={{ fontSize: 11, fontWeight: 800, letterSpacing: '0.08em', color: 'text.secondary', textTransform: 'uppercase' }}>Market pulse</Typography>
+                                    <Typography sx={{ fontSize: 13.5, fontWeight: 750, mt: 0.35 }}>{aiInsight.marketOverview.headline}</Typography>
+                                    <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mt: 0.75 }}>
+                                        <Chip size="small" label={`Mood: ${aiInsight.marketOverview.marketMood || 'neutral'}`} />
+                                        {aiInsight.marketOverview.asOf ? (
+                                            <Typography sx={{ fontSize: 11.5, color: 'text.secondary', alignSelf: 'center' }}>
+                                                Updated {new Date(aiInsight.marketOverview.asOf).toLocaleString('en-IN')}
+                                            </Typography>
+                                        ) : null}
+                                    </Box>
+                                </Box>
+                            ) : null}
+
+                            {aiInsight?.dataQuality?.staleData || aiInsight?.dataQuality?.newsAsOf ? (
+                                <Typography sx={{ fontSize: 11.5, color: 'text.secondary', mb: 1 }}>
+                                    {aiInsight.dataQuality.staleData ? 'Stale-data caution: ' : 'Market update: '}
+                                    {aiInsight.dataQuality.newsAsOf
+                                        ? `news fetched ${new Date(aiInsight.dataQuality.newsAsOf).toLocaleString('en-IN')}`
+                                        : 'news freshness unavailable'}
+                                </Typography>
+                            ) : null}
+
                             {aiCards.length ? (
                                 <>
                                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}>
@@ -646,6 +670,31 @@ export default function MFTracker({ user, demo = false }) {
                             ) : (!aiLoading && !aiError ? (
                                 <Typography sx={{ fontSize: 14, color: 'text.secondary' }}>AI insights are not available right now.</Typography>
                             ) : null)}
+                             {Array.isArray(aiInsight?.marketNews) && aiInsight.marketNews.length ? (
+                                 <Box sx={{ mt: 1.25 }}>
+                                     <Typography sx={{ fontSize: 12, fontWeight: 800, mb: 0.65 }}>News sources</Typography>
+                                     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 0.75 }}>
+                                         {aiInsight.marketNews.slice(0, 6).map((article) => (
+                                             <Box component="a"
+                                                 href={article.sourceUrl}
+                                                 key={article.id}
+                                                 target="_blank"
+                                                 rel="noopener noreferrer"
+                                                 sx={{ textDecoration: 'none', color: 'inherit', p: 1, borderRadius: 1.5, border: '1px solid', borderColor: 'divider', '&:hover': { borderColor: 'primary.main' } }}
+                                             >
+                                                 <Typography sx={{ fontSize: 12.5, fontWeight: 760, color: 'text.primary', lineHeight: 1.35 }}>{article.title}</Typography>
+                                                 <Typography sx={{ fontSize: 11.5, color: 'text.secondary', mt: 0.35 }}>
+                                                     {article.sourceName} · {article.publishedAt ? new Date(article.publishedAt).toLocaleString('en-IN') : 'Publication date unavailable'}
+                                                 </Typography>
+                                             </Box>
+                                         ))}
+                                     </Box>
+                                 </Box>
+                             ) : (
+                                 !aiLoading && !aiError ? (
+                                     <Typography sx={{ fontSize: 12, color: 'text.secondary', mt: 1 }}>No recent verified market news is available; portfolio-only analysis is shown.</Typography>
+                                 ) : null
+                             )}
                                 </>
                             )}
                     </SectionCard>
