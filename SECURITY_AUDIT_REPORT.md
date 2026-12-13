@@ -40,7 +40,7 @@ Holdings routes now have a dedicated mutation limiter. State-changing requests r
 
 ### SEC-005: AI prompt and response hardening
 
-AI request fields are bounded, output is required to contain exactly three valid cards and bounded text, and related scheme identifiers must belong to the submitted portfolio. Cache keys include the authenticated user. Groq and Yahoo/ MF provider calls use timeouts and response limits.
+AI request fields are bounded, output is required to contain exactly three valid cards and bounded text, and related scheme identifiers must belong to the submitted portfolio. Cache keys include the authenticated user. Remote AI Platform calls use a configurable network timeout; provider credentials and provider response limits remain on the standalone platform. Yahoo/MF provider calls use their existing timeouts and response limits.
 
 ## Remaining Risks
 

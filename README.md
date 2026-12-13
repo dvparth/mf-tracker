@@ -35,6 +35,8 @@ Required backend environment:
 - `FRONTEND_URL`
 - `GOOGLE_CLIENT_ID`
 - `GOOGLE_CLIENT_SECRET`
+- `AI_PLATFORM_BASE_URL`
+- `AI_PLATFORM_API_KEY`
 
 Optional backend environment:
 
@@ -43,9 +45,7 @@ Optional backend environment:
 - `GOOGLE_CALLBACK`
 - `RAPIDAPI_KEY`
 - `RAPIDAPI_HOST`
-- `AI_PLATFORM_BASE_URL` - standalone AI Platform HTTPS URL for remote mode
-- `AI_PLATFORM_API_KEY` - consumer key for remote mode
-- `AI_PLATFORM_NETWORK_TIMEOUT_MS` - remote network timeout in milliseconds; defaults to 30000
+- `AI_PLATFORM_NETWORK_TIMEOUT_MS` - AI Platform network timeout in milliseconds; defaults to 30000
 - `MARKET_NEWS_REFRESH_MS` - market-news cache lifetime in milliseconds; defaults to 2700000 (45 minutes)
 - `MARKET_NEWS_REQUEST_TIMEOUT_MS` - individual market-news provider timeout; defaults to 5000
 - `MARKET_NEWS_DUPLICATE_SIMILARITY_THRESHOLD` - near-duplicate headline similarity threshold; defaults to 0.86
@@ -103,10 +103,11 @@ API article fields are serialized as plain text. `sourceUrl` and `sources[].sour
 
 ## Deployment Notes
 
-Frontend and backend can still deploy independently from this monorepo:
+Frontend and backend can deploy independently from this monorepo. The standalone AI Execution Platform is deployed separately:
 
 - Netlify frontend base directory: `frontend`
 - Render backend root directory: `backend`
+- Standalone AI Platform: managed in its own repository and deployment
 
 Set each service's environment variables in the hosting provider. Do not commit `.env` files.
 
@@ -115,7 +116,7 @@ Production security defaults:
 - Render backend: set `NODE_ENV=production` and `FRONTEND_URL=https://mf-snapshot.netlify.app`.
 - Netlify frontend: `frontend/netlify.toml` pins Node 22, disables source maps through Vite config, and defines browser security headers.
 - Keep provider credentials (`RAPIDAPI_KEY`, Google secret, Mongo URI) backend-only. Groq credentials remain on the standalone AI Platform.
-- Keep `AI_PLATFORM_API_KEY` backend-only. Remote mode sends it only to the standalone AI Platform over HTTPS.
+- Keep `AI_PLATFORM_API_KEY` backend-only. The backend sends it only to the standalone AI Platform over HTTPS.
 
 MF Tracker owns portfolio prompts and business rules. The standalone AI Platform receives complete messages and executes them without modifying content. MF Tracker no longer has a local AI execution mode.
 

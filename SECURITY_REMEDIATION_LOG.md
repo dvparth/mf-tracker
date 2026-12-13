@@ -16,7 +16,7 @@
 | `backend/routes/userHoldings.js` | Holdings race/duplicate/limit | Added atomic updates, duplicate prevention, batch deduplication, and limit checks |
 | `backend/middleware/rateLimits.js` | Mutation abuse | Added dedicated mutation limiter |
 | `backend/routes/portfolioInsight.js` | AI cache and schema | Added user-scoped cache keys and strict output validation |
-| `backend/services/llmService.js` | Provider timeout/response size | Added 30-second timeout and 250 KB response cap |
+| `backend/adapters/remoteAIExecutionAdapter.js` | Remote AI timeout | Added configurable network timeout and safe error normalization |
 | `backend/services/portfolioContextService.js` | Yahoo provider limits | Added timeout, redirects, and 1 MB response cap |
 | `backend/adapters/mfAdapter.js` | MF/RapidAPI response limits | Added response-size limits and fixed redirects |
 | `backend/routes/mf.js` | External host and provider errors | Fixed RapidAPI host and removed provider error leakage |

@@ -7,7 +7,7 @@ The market-news layer is independent of portfolio data and AI insight caching.
 1. `marketNewsService.js` fetches permitted RSS feeds with bounded timeouts and an independent 45-minute cache.
 2. Feed content is normalized, source/URL/date validated, freshness-filtered, classified by claim type, deduplicated before ranking, and ranked deterministically. Final selection balances relevance/quality with topic/theme diversity and publisher diversity; there is no per-publisher quota. Rejection reasons and valid-but-stale/irrelevant counts remain separate.
 3. `portfolioContextService.js` combines latest available daily Nifty 50/Sensex observations, cached news, calculated portfolio facts, and expected business-day NAV freshness.
-4. `llmService.js` sends bounded structured portfolio facts and a small set of trusted, high-confidence macro headlines to Groq. General/company headlines and article summaries are excluded.
+4. `llmService.js` builds bounded structured portfolio facts and a small set of trusted, high-confidence macro headlines. The remote AI execution adapter sends the complete prompt to the standalone AI Execution Platform. General/company headlines and article summaries are excluded.
 5. `portfolioInsight.js` accepts supported portfolio calculations and cited macro observations only. Macro cards are theme-clustered, use conditional language, and retain low portfolio-impact confidence without verified category/holdings data.
 6. React renders Market Pulse, portfolio observations, diversified Market News, and expandable technical diagnostics using the existing responsive card styles.
 
