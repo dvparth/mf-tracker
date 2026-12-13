@@ -1189,9 +1189,24 @@ router.post('/', async (req, res) => {
 
     return res.json(responseBody);
   } catch (error) {
-    console.error('[portfolioInsight] error', error);
-
     const status = error?.status && Number.isInteger(error.status) ? error.status : 500;
+    console.error('[portfolioInsight] failure', {
+      name: error?.name || 'Error',
+      code: typeof error?.code === 'string' ? error.code : 'UNKNOWN',
+      status,
+      message: typeof error?.message === 'string' ? error.message : 'Unknown error',
+      retryAfterSeconds: Number.isFinite(error?.retryAfterSeconds)
+        ? error.retryAfterSeconds
+        : null,
+      method: req.method,
+      path: req.originalUrl || req.path,
+      url: req.get('host')
+        ? `${req.protocol}://${req.get('host')}${req.originalUrl || req.path}`
+        : req.originalUrl || req.path,
+      aiApiUrl: typeof error?.url === 'string' ? error.url : null,
+      stack: typeof error?.stack === 'string' ? error.stack : null,
+    });
+
     const retryAfterSeconds = status === 429 && Number.isFinite(error?.retryAfterSeconds)
       ? Math.min(3600, Math.max(1, Math.ceil(error.retryAfterSeconds)))
       : null;
