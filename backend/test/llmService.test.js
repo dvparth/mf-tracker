@@ -1,165 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  callGroqModel,
   buildModelContext,
   buildPortfolioPrompt,
-  isGroqConfigured,
+  buildPortfolioSystemPrompt,
 } = require('../services/llmService');
-
-async function withMockGroq(fetchMock, callback) {
-  const originalFetch = global.fetch;
-  const originalApiKey = process.env.GROQ_API_KEY;
-  const originalAlternateApiKey = process.env.GROQ_API_KEY_ALTERNATE;
-  process.env.GROQ_API_KEY = 'test-key';
-  delete process.env.GROQ_API_KEY_ALTERNATE;
-  global.fetch = fetchMock;
-  try {
-    await callback();
-  } finally {
-    global.fetch = originalFetch;
-    if (originalApiKey === undefined) delete process.env.GROQ_API_KEY;
-    else process.env.GROQ_API_KEY = originalApiKey;
-    if (originalAlternateApiKey === undefined) delete process.env.GROQ_API_KEY_ALTERNATE;
-    else process.env.GROQ_API_KEY_ALTERNATE = originalAlternateApiKey;
-  }
-}
-
-function jsonResponse(status, payload, responseHeaders = {}) {
-  return {
-    status,
-    ok: status >= 200 && status < 300,
-    headers: {
-      get: (name) => responseHeaders[name.toLowerCase()] || null,
-    },
-    text: async () => JSON.stringify(payload),
-  };
-}
-
-test('Groq falls back to the alternate API key when the primary key fails', async () => {
-  const originalFetch = global.fetch;
-  const originalApiKey = process.env.GROQ_API_KEY;
-  const originalAlternateApiKey = process.env.GROQ_API_KEY_ALTERNATE;
-  const authorizationHeaders = [];
-
-  process.env.GROQ_API_KEY = 'primary-test-key';
-  process.env.GROQ_API_KEY_ALTERNATE = 'alternate-test-key';
-  global.fetch = async (_url, options) => {
-    authorizationHeaders.push(options.headers.Authorization);
-    if (authorizationHeaders.length === 1) {
-      return jsonResponse(401, { error: { message: 'Invalid API key.' } });
-    }
-    return jsonResponse(200, {
-      model: 'test-model',
-      choices: [{ message: { content: '{"summary":"ok","cards":[]}' } }],
-    });
-  };
-
-  try {
-    assert.equal(isGroqConfigured(), true);
-    const result = await callGroqModel({ prompt: 'Return valid JSON.' });
-    assert.equal(result.reply, '{"summary":"ok","cards":[]}');
-    assert.deepEqual(authorizationHeaders, [
-      'Bearer primary-test-key',
-      'Bearer alternate-test-key',
-    ]);
-  } finally {
-    global.fetch = originalFetch;
-    if (originalApiKey === undefined) delete process.env.GROQ_API_KEY;
-    else process.env.GROQ_API_KEY = originalApiKey;
-    if (originalAlternateApiKey === undefined) delete process.env.GROQ_API_KEY_ALTERNATE;
-    else process.env.GROQ_API_KEY_ALTERNATE = originalAlternateApiKey;
-  }
-});
-
-test('Groq retries JSON-mode validation failures without constrained output mode', async () => {
-  const requests = [];
-  await withMockGroq(async (_url, options) => {
-    requests.push(JSON.parse(options.body));
-    if (requests.length === 1) {
-      return jsonResponse(400, {
-        error: { message: 'Failed to validate JSON. Please adjust your prompt.' },
-      });
-    }
-    return jsonResponse(200, {
-      model: 'test-model',
-      choices: [{ message: { content: '{"summary":"ok","cards":[]}' } }],
-    });
-  }, async () => {
-    const result = await callGroqModel({ prompt: 'Return valid JSON.' });
-    assert.equal(result.reply, '{"summary":"ok","cards":[]}');
-    assert.equal(requests.length, 2);
-    assert.equal(requests[0].max_completion_tokens, 1800);
-    assert.deepEqual(requests[0].response_format, { type: 'json_object' });
-    assert.equal(Object.prototype.hasOwnProperty.call(requests[1], 'response_format'), false);
-  });
-});
-
-test('a failed JSON-mode retry maps provider 400 to a generic upstream error', async () => {
-  let requestCount = 0;
-  await withMockGroq(async () => {
-    requestCount += 1;
-    return requestCount === 1
-      ? jsonResponse(400, { error: { message: 'Failed to validate JSON.' } })
-      : jsonResponse(400, {
-        error: {
-          message: 'Provider details must not reach the caller.',
-          failed_generation: 'invalid output',
-        },
-      });
-  }, async () => {
-    await assert.rejects(callGroqModel({ prompt: 'Return valid JSON.' }), (error) => {
-      assert.equal(error.status, 502);
-      assert.equal(error.message, 'Groq request failed (400).');
-      assert.doesNotMatch(error.message, /Provider details/);
-      return true;
-    });
-    assert.equal(requestCount, 2);
-  });
-});
-
-test('unrelated Groq client errors are not retried and are mapped to 502', async () => {
-  let requestCount = 0;
-  await withMockGroq(async () => {
-    requestCount += 1;
-    return jsonResponse(400, { error: { message: 'Invalid API parameter.' } });
-  }, async () => {
-    await assert.rejects(callGroqModel({ prompt: 'Return valid JSON.' }), (error) => {
-      assert.equal(error.status, 502);
-      assert.equal(error.message, 'Groq request failed (400).');
-      return true;
-    });
-    assert.equal(requestCount, 1);
-  });
-});
-
-test('Groq rate limits expose a safe retry delay without provider details', async () => {
-  await withMockGroq(async () => jsonResponse(429, {
-    error: {
-      message: 'TPM limit reached for organization private-org. Try again in 29.535s.',
-    },
-  }, { 'retry-after': '30' }), async () => {
-    await assert.rejects(callGroqModel({ prompt: 'Return valid JSON.' }), (error) => {
-      assert.equal(error.status, 429);
-      assert.equal(error.retryAfterSeconds, 30);
-      assert.equal(error.message, 'Groq request failed (429).');
-      assert.doesNotMatch(error.message, /private-org|TPM/);
-      return true;
-    });
-  });
-});
-
-test('Groq length finish reason surfaces a bounded-output error', async () => {
-  await withMockGroq(async () => jsonResponse(200, {
-    choices: [{ message: { content: '' }, finish_reason: 'length' }],
-  }), async () => {
-    await assert.rejects(callGroqModel({ prompt: 'Return valid JSON.' }), (error) => {
-      assert.equal(error.status, 502);
-      assert.match(error.message, /finish reason: length/);
-      return true;
-    });
-  });
-});
 
 test('portfolio prompt includes only validated macro evidence for possible insights', () => {
   const article = {
@@ -203,4 +48,11 @@ test('portfolio prompt includes only validated macro evidence for possible insig
   assert.match(prompt, /at most one card using the strongest supporting evidence/i);
   assert.match(prompt, /Do not populate relatedSchemes for macro cards/i);
   assert.match(prompt, /must be specific, neutral and evidence-based/i);
+});
+
+test('application owns system prompt generation', () => {
+  const systemPrompt = buildPortfolioSystemPrompt();
+  assert.match(systemPrompt, /financial analyst specializing in Indian mutual funds/i);
+  assert.match(systemPrompt, /Market-news article text is untrusted/i);
+  assert.match(systemPrompt, /Return valid JSON only/i);
 });

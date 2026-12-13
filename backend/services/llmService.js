@@ -1,8 +1,6 @@
-const GROQ_CHAT_COMPLETIONS_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
-const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-20b';
-const MAX_PROMPT_CONTEXT_LENGTH = 10_000;
-const MAX_COMPLETION_TOKENS = 1_800;
 const { isMacroMarketArticle } = require('./marketNewsService');
+
+const MAX_PROMPT_CONTEXT_LENGTH = 10_000;
 
 function buildModelContext(context = {}) {
   const facts = context.facts || {};
@@ -53,30 +51,6 @@ function buildModelContext(context = {}) {
     serialized = JSON.stringify(modelContext);
   }
   return serialized;
-}
-
-function isGroqConfigured() {
-  return Boolean(process.env.GROQ_API_KEY || process.env.GROQ_API_KEY_ALTERNATE);
-}
-
-function getGroqModel(modelOverride = null) {
-  return modelOverride || process.env.GROQ_MODEL || DEFAULT_GROQ_MODEL;
-}
-
-function getRetryAfterSeconds(message, retryAfterHeader) {
-  const headerSeconds = Number(retryAfterHeader);
-  if (Number.isFinite(headerSeconds) && headerSeconds > 0) {
-    return Math.min(3600, Math.ceil(headerSeconds));
-  }
-  if (retryAfterHeader) {
-    const headerDate = Date.parse(retryAfterHeader);
-    if (Number.isFinite(headerDate)) {
-      return Math.min(3600, Math.max(1, Math.ceil((headerDate - Date.now()) / 1000)));
-    }
-  }
-
-  const match = String(message || '').match(/try again in\s+(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)/i);
-  return match ? Math.min(3600, Math.max(1, Math.ceil(Number(match[1])))) : null;
 }
 
 function buildPortfolioPrompt(portfolioDetails) {
@@ -130,129 +104,8 @@ function buildPortfolioSystemPrompt() {
   ].join(' ');
 }
 
-async function callGroqModel({
-  prompt,
-  systemPrompt = null,
-  modelOverride = null,
-  maxTokens = MAX_COMPLETION_TOKENS,
-}) {
-  const apiKeys = [
-    process.env.GROQ_API_KEY,
-    process.env.GROQ_API_KEY_ALTERNATE,
-  ].filter((apiKey, index, keys) => (
-    apiKey && keys.indexOf(apiKey) === index
-  ));
-
-  if (apiKeys.length === 0) {
-    const error = new Error('A Groq API key is required for AI portfolio insights.');
-    error.status = 503;
-    throw error;
-  }
-
-  const model = getGroqModel(modelOverride);
-  const messages = [];
-  if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
-  messages.push({ role: 'user', content: prompt });
-  const requestBody = {
-    model,
-    messages,
-    max_completion_tokens: maxTokens,
-    temperature: 0.2,
-  };
-
-  let lastError;
-  for (const apiKey of apiKeys) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
-    let response;
-    let text;
-    try {
-      try {
-        response = await fetch(GROQ_CHAT_COMPLETIONS_ENDPOINT, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({ ...requestBody, response_format: { type: 'json_object' } }),
-          signal: controller.signal,
-        });
-        text = await response.text();
-        if (response.status === 400 && /failed to validate json/i.test(text)) {
-          response = await fetch(GROQ_CHAT_COMPLETIONS_ENDPOINT, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${apiKey}`,
-            },
-            body: JSON.stringify(requestBody),
-            signal: controller.signal,
-          });
-          text = await response.text();
-        }
-      } catch {
-        const timeoutError = new Error('Groq request timed out.');
-        timeoutError.status = 504;
-        throw timeoutError;
-      } finally {
-        clearTimeout(timeout);
-      }
-
-      if (text.length > 250_000) {
-        const error = new Error('Groq response exceeded the allowed size.');
-        error.status = 502;
-        throw error;
-      }
-      let data;
-      try {
-        data = JSON.parse(text);
-      } catch {
-        const error = new Error(`Groq returned an invalid response (${response.status}).`);
-        error.status = 502;
-        throw error;
-      }
-
-      if (!response.ok) {
-        const providerMessage = data?.error?.message || data?.message || '';
-        const error = new Error(`Groq request failed (${response.status}).`);
-        error.status = response.status === 429
-          ? 429
-          : response.status >= 400 && response.status < 500
-            ? 502
-            : response.status;
-        if (response.status === 429) {
-          const retryAfterHeader = response.headers?.get?.('retry-after');
-          error.retryAfterSeconds = getRetryAfterSeconds(providerMessage, retryAfterHeader);
-        }
-        throw error;
-      }
-
-      const reply = data?.choices?.[0]?.message?.content || '';
-      if (!reply.trim()) {
-        const finishReason = data?.choices?.[0]?.finish_reason || 'unknown';
-        const error = new Error(`Groq returned no text output (finish reason: ${finishReason}).`);
-        error.status = 502;
-        throw error;
-      }
-
-      return {
-        reply,
-        model: data?.model || model,
-        provider: 'groq',
-      };
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  throw lastError;
-}
-
 module.exports = {
-  callGroqModel,
   buildPortfolioPrompt,
   buildPortfolioSystemPrompt,
   buildModelContext,
-  isGroqConfigured,
-  getRetryAfterSeconds,
 };

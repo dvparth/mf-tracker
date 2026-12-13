@@ -1,0 +1,11 @@
+{
+  "name": "ai-execution-platform",
+  "version": "1.0.0",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test tests/**/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

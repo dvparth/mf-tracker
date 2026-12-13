@@ -2,11 +2,10 @@ const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
 const {
-  callGroqModel,
   buildPortfolioPrompt,
   buildPortfolioSystemPrompt,
-  isGroqConfigured,
 } = require('../services/llmService');
+const { defaultAIExecutionService } = require('../services/aiExecutionService');
 const { buildEnrichedPortfolioContext } = require('../services/portfolioContextService');
 const {
   SOURCE_PROVIDERS,
@@ -1117,7 +1116,7 @@ router.post('/', async (req, res) => {
     const portfolioHash = getPortfolioHash(portfolioDetails);
     const cacheDate = new Date().toISOString().slice(0, 10);
 
-    if (!isGroqConfigured()) {
+    if (!defaultAIExecutionService.isConfigured()) {
       return res.status(503).json({
         error: 'AI portfolio insights are not configured',
         message: 'AI insights are temporarily busy. Please try again in a moment.',
@@ -1143,7 +1142,10 @@ router.post('/', async (req, res) => {
     }
     const prompt = buildPortfolioPrompt(enrichedContext);
     const systemPrompt = buildPortfolioSystemPrompt();
-    const insightResult = await callGroqModel({ prompt, systemPrompt });
+    const insightResult = await defaultAIExecutionService.generatePortfolioInsight({
+      prompt,
+      systemPrompt,
+    });
     let rawInsight = filterUnsupportedFinancialCards(
       parseModelJson(insightResult.reply),
       enrichedContext,
