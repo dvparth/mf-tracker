@@ -2,7 +2,7 @@
 
 Full-stack mutual fund portfolio tracker with a React frontend and an Express/MongoDB backend.
 
-The app lets authenticated users manage mutual fund holdings by scheme code, fetch NAV history, calculate portfolio value and profit/loss, and generate a short AI portfolio summary.
+The app lets authenticated users manage mutual fund holdings by scheme code, fetch NAV history, calculate portfolio value and profit/loss, and generate structured AI portfolio observations with validated Market News context.
 
 ## Structure
 
@@ -38,6 +38,8 @@ Required backend environment:
 
 Optional backend environment:
 
+- `PORT` - HTTP port; defaults to 5000
+- `NODE_ENV` - set to `production` for production security behavior
 - `GOOGLE_CALLBACK`
 - `RAPIDAPI_KEY`
 - `RAPIDAPI_HOST`
@@ -46,6 +48,13 @@ Optional backend environment:
 - `GROQ_MODEL` - optional Groq model ID, defaults to `openai/gpt-oss-20b`
 - `MARKET_NEWS_REFRESH_MS` - market-news cache lifetime in milliseconds; defaults to 2700000 (45 minutes)
 - `MARKET_NEWS_REQUEST_TIMEOUT_MS` - individual market-news provider timeout; defaults to 5000
+- `MARKET_NEWS_DUPLICATE_SIMILARITY_THRESHOLD` - near-duplicate headline similarity threshold; defaults to 0.86
+- `MARKET_NEWS_STALE_AFTER_HOURS` - news-cache staleness threshold in hours; defaults to 6
+- `MARKET_NEWS_DISABLE_MINT` - set to `true` to disable the personal/non-commercial Mint feed; defaults to false
+- `MARKET_CONTEXT_REFRESH_MS` - market-index cache lifetime in milliseconds; defaults to 900000 (15 minutes)
+- `MARKET_CONTEXT_REQUEST_TIMEOUT_MS` - market-index request timeout; defaults to 2500
+- `MARKET_HOLIDAYS` - comma-separated Indian market holidays in `YYYY-MM-DD` format
+- `PORTFOLIO_DATA_STALE_AFTER_BUSINESS_DAYS` - tolerated NAV valuation lag in business days; defaults to 2
 
 ## Frontend Setup
 
@@ -59,10 +68,6 @@ npm start
 Required frontend environment:
 
 - `VITE_BACKEND_URL`
-
-Optional frontend environment:
-
-- `VITE_DATA_ADAPTER`
 
 ## Scripts
 
@@ -90,6 +95,8 @@ npm test
 - `/api/mf` - mutual fund NAV lookup
 - `/api/portfolioInsight` - structured AI portfolio insight cards and validated Market News through the Groq API
 
+The backend owns provider selection for `/api/mf`. It compares normalized latest dates from mfapi and optional RapidAPI data, preserves mfapi history, and uses the newer valid latest entry. Frontend consumers do not choose a provider.
+
 Market News is ranked for informational diversity. The result balances regulatory, market, macro-commentary, analysis, and asset-class topics while preserving publisher diversity and deduplication. AI insight cards remain a separate, stricter evidence path: weak macro evidence is rejected and zero-card outcomes are valid.
 
 API article fields are serialized as plain text. `sourceUrl` and `sources[].sourceUrl` are canonical HTTPS URLs with no HTML or presentation markup.
@@ -108,3 +115,15 @@ Production security defaults:
 - Render backend: set `NODE_ENV=production` and `FRONTEND_URL=https://mf-snapshot.netlify.app`.
 - Netlify frontend: `frontend/netlify.toml` pins Node 22, disables source maps through Vite config, and defines browser security headers.
 - Keep provider credentials (`GROQ_API_KEY`, `GROQ_API_KEY_ALTERNATE`, `RAPIDAPI_KEY`, Google secret, Mongo URI) backend-only.
+
+## Security Automation
+
+GitHub Actions provides:
+
+- CodeQL analysis and npm dependency audits for backend and frontend.
+- Backend security regression tests.
+- Dependency review for pull requests.
+- Codacy SARIF scanning on main-branch pushes, pull requests, and a weekly schedule.
+- Checkmarx One scanning for pull requests targeting main.
+
+The security workflows are defined in `.github/workflows/`.

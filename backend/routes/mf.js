@@ -1,14 +1,9 @@
 const express = require('express');
-const { fetchSchemeDataUsingAdapter } = require('../adapters/mfAdapter');
+const { schemeDataService } = require('../services/schemeDataService');
 
 const router = express.Router();
 const MAX_SCHEME_CODES = 25;
 const MAX_SCHEME_CODE_LENGTH = 12;
-
-function parseHybridQuery(req) {
-    const raw = String(req.query.hybrid || req.query.mode || '').toLowerCase();
-    return raw === 'true' || raw === 'hybrid';
-}
 
 function parseSchemeCodes(req) {
     const rawValue = req.params.schemeCode || req.query.schemeCodes || '';
@@ -34,23 +29,7 @@ async function mapWithConcurrency(items, limit, iterator) {
     return results;
 }
 
-async function fetchSchemePayload(schemeCode, useHybrid) {
-    const scheme = { scheme_code: schemeCode };
-    if (useHybrid) {
-        const rapidKey = process.env.RAPIDAPI_KEY || '';
-        const rapidHost = 'latest-mutual-fund-nav.p.rapidapi.com';
-
-        if (!rapidKey) {
-            return await fetchSchemeDataUsingAdapter('mfapi', scheme);
-        }
-
-        return await fetchSchemeDataUsingAdapter('hybrid', scheme, rapidKey, rapidHost);
-    }
-
-    return await fetchSchemeDataUsingAdapter('mfapi', scheme);
-}
-
-async function handleSchemeRequest(req, res, useHybrid = false) {
+async function handleSchemeRequest(req, res) {
     const schemeCodes = parseSchemeCodes(req);
     if (!schemeCodes.length) {
         return res.json([]);
@@ -68,8 +47,8 @@ async function handleSchemeRequest(req, res, useHybrid = false) {
             }
 
             try {
-                const data = await fetchSchemePayload(schemeCode, useHybrid);
-                return { schemeCode, source: data.source || (useHybrid ? 'rapidapi' : 'mfapi'), data };
+                const data = await schemeDataService.fetchSchemeData(schemeCode);
+                return { schemeCode, source: data.source, data };
             } catch (err) {
                 return { schemeCode, error: 'Failed to fetch scheme data' };
             }
@@ -85,10 +64,10 @@ async function handleSchemeRequest(req, res, useHybrid = false) {
 
 /**
  * GET /api/mf/hybrid/:schemeCode
- * Legacy hybrid alias for backward compatibility
+ * Legacy alias; provider selection remains server-owned.
  */
 router.get('/hybrid/:schemeCode', async (req, res) => {
-    return handleSchemeRequest(req, res, true);
+    return handleSchemeRequest(req, res);
 });
 
 /**
@@ -96,17 +75,15 @@ router.get('/hybrid/:schemeCode', async (req, res) => {
  * Fetch multiple scheme data using the schemeCodes query parameter.
  */
 router.get('/', async (req, res) => {
-    const useHybrid = parseHybridQuery(req);
-    return handleSchemeRequest(req, res, useHybrid);
+    return handleSchemeRequest(req, res);
 });
 
 /**
  * GET /api/mf/:schemeCode
- * Fetch scheme data using mfapi adapter by default, or hybrid mode when requested.
+ * Fetch scheme data using the backend-owned provider decision.
  */
 router.get('/:schemeCode', async (req, res) => {
-    const useHybrid = parseHybridQuery(req);
-    return handleSchemeRequest(req, res, useHybrid);
+    return handleSchemeRequest(req, res);
 });
 
 module.exports = router;

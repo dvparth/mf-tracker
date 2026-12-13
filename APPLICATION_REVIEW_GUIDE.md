@@ -22,7 +22,7 @@ These are the assumptions that most future changes should preserve:
 - Saved user data is only holdings metadata: scheme code, invested amount, units, and timestamps. The app does not store transaction history or fetched NAV history.
 - The backend owns authentication, cookies, CSRF validation, MongoDB persistence, external NAV/API calls, and AI insight generation.
 - The frontend owns portfolio math, visual presentation, estimated historical value, allocation, and the heuristic health score.
-- NAV data must be normalized to the canonical `{ entries, meta, source }` shape before dashboard code consumes it.
+- NAV data must be normalized to the canonical `{ entries, meta, source }` shape before dashboard code consumes it. The backend also adds `latestSource`, `historySource`, and `historyAvailable`.
 - Financial language should stay explanatory. The app may surface observations, risks, concentration, and movement, but should not recommend buy/sell/switch/redeem/add-money actions.
 - The dashboard is built from current holdings and latest fetched NAV data. Any historical value shown is an estimate using current units, not a true historical account valuation.
 
@@ -38,9 +38,16 @@ mf-tracker/
     package.json
     .env.example
     adapters/
+      index.js
+      hybridAdapter.js
+      mfapiAdapter.js
+      normalizeSchemeData.js
+      rapidapiAdapter.js
       mfAdapter.js
     auth/
       passport.js
+    config/
+      dataProviders.js
     middleware/
       authMiddleware.js
       csrf.js
@@ -58,6 +65,8 @@ mf-tracker/
       userHoldings.js
     services/
       llmService.js
+      marketNewsService.js
+      schemeDataService.js
       portfolioContextService.js
   frontend/
     package.json
@@ -224,15 +233,19 @@ The app fetches mutual fund NAV data by scheme code.
 Relevant files:
 
 - `backend/routes/mf.js`
+- `backend/services/schemeDataService.js`
+- `backend/config/dataProviders.js`
+- `backend/adapters/index.js`
+- `backend/adapters/mfapiAdapter.js`
+- `backend/adapters/rapidapiAdapter.js`
+- `backend/adapters/normalizeSchemeData.js`
 - `backend/adapters/mfAdapter.js`
 - `frontend/src/adapters/mfAdapters.js`
 
 Supported backend endpoints:
 
 - `GET /api/mf/:schemeCode`
-- `GET /api/mf/:schemeCode?hybrid=true`
 - `GET /api/mf?schemeCodes=code1,code2`
-- `GET /api/mf/hybrid/:schemeCode`
 
 Batch behavior:
 
@@ -250,21 +263,25 @@ Canonical NAV payload shape:
   meta: {
     scheme_name: "Fund Name"
   },
-  source: "mfapi" | "rapidapi" | ""
+  source: "mfapi" | "rapidapi" | "",
+  latestSource: "mfapi" | "rapidapi" | "",
+  historySource: "mfapi" | "",
+  historyAvailable: true
 }
 ```
 
-Adapters:
+Backend provider behavior:
 
-- `mfapi`: Uses `https://api.mfapi.in/mf/:scheme_code`.
-- `hybrid`: Uses mfapi for history and RapidAPI for latest NAV if keys are configured.
+- The backend fetches mfapi history and, when configured, RapidAPI latest NAV.
+- Canonical dates are compared; the newer valid latest entry supplies the current NAV.
+- RapidAPI is used only when it is newer; equal dates use mfapi.
+- If mfapi fails, a valid RapidAPI entry can be returned as latest-only data.
+- Provider credentials and selection remain backend-only.
 
-Frontend adapter behavior:
+Frontend request behavior:
 
-- Controlled by `VITE_DATA_ADAPTER`.
-- Defaults to `mfapi`.
-- Supports `mfapi` and `hybrid`.
-- Caches/deduplicates concurrent backend requests by adapter and scheme code list.
+- The frontend uses the standard `/api/mf` endpoints and sends no provider mode.
+- Caches/deduplicates concurrent backend requests by scheme code list.
 - Batch requests are the normal dashboard path. `MFTracker` and `HoldingsPage` pass arrays of scheme objects and expect an array of `{ schemeCode, data, error? }` results.
 - For a single non-array scheme input, `frontend/src/adapters/mfAdapters.js` returns only the canonical `data` payload, not the backend envelope. Be careful if adding new single-scheme consumers.
 
@@ -624,19 +641,11 @@ Searches scheme metadata by scheme name or scheme code. Falls back to mfapi sear
 
 `GET /api/mf/:schemeCode`
 
-Fetches NAV history for one scheme through mfapi.
-
-`GET /api/mf/:schemeCode?hybrid=true`
-
-Fetches NAV history with hybrid mode.
+Fetches NAV history and the freshest latest NAV selected by the backend.
 
 `GET /api/mf?schemeCodes=123,456`
 
 Fetches multiple schemes.
-
-`GET /api/mf/hybrid/:schemeCode`
-
-Legacy hybrid alias.
 
 Single response shape:
 
@@ -867,10 +876,6 @@ Required:
 
 - `VITE_BACKEND_URL`
 
-Optional:
-
-- `VITE_DATA_ADAPTER`
-
 Frontend env resolver:
 
 - `frontend/src/config/env.js`
@@ -878,9 +883,17 @@ Frontend env resolver:
 Defaults:
 
 - `BACKEND_URL = ''`
-- `DATA_ADAPTER = 'mfapi'`
 
 ## Security And Operational Behavior
+
+### Automated Security Checks
+
+`.github/workflows/security.yml` runs CodeQL, backend/frontend npm audits, backend security tests, and pull-request dependency review.
+
+Additional workflows:
+
+- `.github/workflows/codacy.yml` uploads Codacy SARIF results.
+- `.github/workflows/checkmarx-one.yml` runs Checkmarx One for pull requests targeting main.
 
 ### CORS
 
@@ -950,6 +963,7 @@ Main covered behavior:
 - Summary and user portfolio render.
 - Refresh button smoke test.
 - AI insight response is mocked.
+- Frontend scheme-data requests are tested to ensure no provider mode is sent.
 
 Run:
 
@@ -963,7 +977,32 @@ Build:
 npm --prefix frontend run build
 ```
 
-Backend currently has no dedicated automated test suite.
+Backend tests use Node's built-in test runner.
+
+Relevant files:
+
+- `backend/test/schemeData.test.js`
+- `backend/test/security.test.js`
+- `backend/test/llmService.test.js`
+- `backend/test/marketNews.test.js`
+- `backend/test/portfolioContextService.test.js`
+- `backend/test/financialAccuracy.test.js`
+
+Main covered behavior:
+
+- Provider selection and latest-date comparison
+- mfapi caching and RapidAPI batching
+- API route/provider-mode isolation
+- Authentication, CSRF, payload limits, and security configuration
+- LLM fallback and JSON validation
+- Market-news validation, ranking, freshness, and source attribution
+- Portfolio-context and financial-accuracy safeguards
+
+Run:
+
+```powershell
+npm --prefix backend test
+```
 
 ## Deployment
 
@@ -1047,8 +1086,13 @@ Important user-facing error behavior:
 
 ### Provider Boundary
 
-- `backend/adapters/mfAdapter.js` is the backend normalization layer for NAV providers.
-- `frontend/src/adapters/mfAdapters.js` is only a client API wrapper and request deduper; it should not learn provider-specific response shapes.
+- `backend/services/schemeDataService.js` owns provider selection and latest-date comparison.
+- `backend/adapters/mfapiAdapter.js` performs mfapi requests and caching.
+- `backend/adapters/rapidapiAdapter.js` performs batched RapidAPI latest-value requests.
+- `backend/adapters/normalizeSchemeData.js` produces the canonical NAV payload.
+- `backend/adapters/index.js` provides explicit adapter dispatch.
+- `backend/adapters/mfAdapter.js` remains a compatibility wrapper for older imports.
+- `frontend/src/adapters/mfAdapters.js` is only a client API wrapper and request deduper; it sends standard `/api/mf` requests and does not choose a provider.
 - `backend/services/portfolioContextService.js` may fetch broad market index context, but that context is explicitly not fund-specific news.
 
 ### Presentation Boundary
@@ -1099,7 +1143,11 @@ Start here:
 
 Start here:
 
-- `backend/adapters/mfAdapter.js`
+- `backend/services/schemeDataService.js`
+- `backend/adapters/index.js`
+- `backend/adapters/mfapiAdapter.js`
+- `backend/adapters/rapidapiAdapter.js`
+- `backend/adapters/normalizeSchemeData.js`
 - `backend/routes/mf.js`
 - `frontend/src/adapters/mfAdapters.js`
 
