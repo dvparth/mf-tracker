@@ -131,8 +131,6 @@ export default function MFTracker({ user, demo = false }) {
     const [aiExpanded, setAiExpanded] = useState(false);
 
 
-    // Adapter selection is now handled by VITE_DATA_ADAPTER env var in mfAdapters.js
-
     const [manualLoading, setManualLoading] = useState(false);
 
     const fetchAIInsight = async (portfolioState, { refresh = false } = {}) => {
