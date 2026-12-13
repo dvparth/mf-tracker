@@ -407,12 +407,13 @@ Authentication:
 - Requires `requireAuth`.
 - Rate-limited by user id or IP.
 
-Provider:
+AI execution:
 
-- Groq chat completions API.
-- Endpoint: `https://api.groq.com/openai/v1/chat/completions`.
-- Requires `GROQ_API_KEY`; `GROQ_API_KEY_ALTERNATE` is an optional fallback.
-- Defaults to model `openai/gpt-oss-20b`; `GROQ_MODEL` overrides it.
+- MF Tracker calls the standalone AI Execution Platform over authenticated HTTPS.
+- The backend sends complete messages and generic execution options.
+- The backend does not send a Groq credential or choose a model.
+- The standalone platform owns Groq credentials, model selection, provider execution, and response normalization.
+- The backend uses `AI_PLATFORM_BASE_URL` and `AI_PLATFORM_API_KEY`.
 
 AI request context includes:
 
@@ -466,8 +467,8 @@ Important behavior:
 
 - AI insight responses are cached in-memory by portfolio hash and date.
 - `refresh: true` bypasses the cache.
-- If neither Groq key is configured, the endpoint returns 503 with a user-safe unavailable message.
-- The primary key is tried first. The alternate key is tried only when the primary request fails.
+- If `AI_PLATFORM_BASE_URL` or `AI_PLATFORM_API_KEY` is missing, or the platform is unavailable, the endpoint returns 503 with a user-safe unavailable message.
+- The platform owns provider credential fallback and model selection.
 - The model is instructed not to provide buy/sell/switch/redeem/add-money recommendations.
 - The model is instructed not to invent news, benchmarks, categories, or causes.
 - Macro cards require approved policy/regulatory/liquidity/inflation/rates/debt/fund-flow/market-structure evidence. Weak opinions, rankings, dividends, commodity commentary, and company-specific stories are rejected.
@@ -858,15 +859,15 @@ Required:
 - `FRONTEND_URL`
 - `GOOGLE_CLIENT_ID`
 - `GOOGLE_CLIENT_SECRET`
+- `AI_PLATFORM_BASE_URL`
+- `AI_PLATFORM_API_KEY`
 
 Optional:
 
 - `GOOGLE_CALLBACK`
 - `RAPIDAPI_KEY`
 - `RAPIDAPI_HOST`
-- `GROQ_API_KEY`
-- `GROQ_API_KEY_ALTERNATE`
-- `GROQ_MODEL`
+- `AI_PLATFORM_NETWORK_TIMEOUT_MS`
 - `PORT`
 - `NODE_ENV`
 
@@ -1112,7 +1113,7 @@ These are not necessarily bugs, but they matter during future work.
 5. Category inference is based on fund names, not official fund metadata.
 6. Historical portfolio value is estimated using current units and past NAV, not transaction history.
 7. The backend exits immediately if `MONGO_URI` is missing.
-8. The app depends on external APIs: mfapi, optional RapidAPI, optional Yahoo Finance chart API, and optional Groq.
+8. The app depends on external APIs: mfapi, optional RapidAPI, optional Yahoo Finance chart API, and the standalone AI Execution Platform.
 9. The backend has an automated Node test suite covering insight safeguards, market-news validation/ranking, and security behavior.
 10. `MFTracker.jsx` duplicates some portfolio derivation for AI payload construction and render-time display. Keep these aligned.
 11. `HoldingForm.jsx` has some redundant local parsing variables in the edit branch; backend validation is still the source of truth.
@@ -1262,7 +1263,7 @@ Google login
   -> backend fetches NAV history by scheme code
   -> frontend computes value, return, movement, allocation
   -> backend optionally enriches the portfolio with facts and market context
-  -> Groq returns plain-English insight cards
+  -> standalone AI Execution Platform returns normalized plain-English insight cards
   -> frontend displays a private dashboard
 ```
 

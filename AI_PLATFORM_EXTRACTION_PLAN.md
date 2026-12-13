@@ -1,32 +1,69 @@
-# AI Platform Extraction Plan
+# AI Platform Extraction Status
 
-## Phase 1 Result
+## Current architecture
 
-Phase 1 isolates generic provider execution in `ai-platform/`. MF Tracker still owns prompt generation, context preparation, response interpretation, financial validation, and business rules.
+MF Tracker is a remote-only consumer of the standalone AI Execution Platform.
 
-The consumer backend depends on `backend/services/aiExecutionService.js`, which currently selects local execution. It does not import a provider adapter or provider SDK.
+- `backend/services/aiExecutionService.js` creates the remote execution client.
+- `backend/adapters/remoteAIExecutionAdapter.js` sends `POST /v1/execute` to the configured platform URL.
+- `backend/routes/portfolioInsight.js` supplies MF Tracker-generated prompts and owns response interpretation and financial validation.
+- The standalone platform owns provider credentials, model selection, provider execution, timeout handling, response normalization, authentication, and basic usage protection.
 
-## Phase 2 Extraction
+MF Tracker no longer has a local AI execution mode and does not import the standalone platform package.
 
-1. Create a separate repository from the `ai-platform/` directory.
-2. Preserve `src/index.js` as the public package entry point.
-3. Add an authenticated HTTPS remote server in the separate repository.
-4. Define the remote request/response contract from `ai-platform/docs/API_CONTRACT.md`.
-5. Move provider credentials to the remote service's secret manager.
-6. Implement a remote execution adapter in MF Tracker that calls the authenticated service.
-7. Select the adapter through `AI_EXECUTION_MODE=remote`.
-8. Keep `backend/services/aiExecutionService.js` as the consumer-facing abstraction.
-9. Preserve the existing local adapter for development and fallback/testing.
-10. Add remote contract, authentication, timeout, retry, and observability tests.
-11. Deploy the remote service only after contract and security review.
+## Ownership boundary
 
-No MF Tracker prompt or domain-validation code needs to move for Phase 2.
+MF Tracker owns:
 
-## Compatibility Requirements
+- System and user prompt generation.
+- Portfolio and market context generation.
+- Application-specific response parsing and validation.
+- Financial/business rules.
+- Rule-based fallback behavior.
 
-- Prompt generation remains in MF Tracker.
-- Portfolio context remains application-owned.
-- Financial validation remains application-owned.
-- The endpoint response contract remains unchanged.
-- Provider credentials never move to the frontend.
-- Remote execution must use the same generic request/response contract.
+The standalone AI Execution Platform owns:
+
+- Complete-message execution.
+- Groq provider integration.
+- Provider credential storage.
+- Platform-configured model selection.
+- Generic request validation.
+- Provider timeout and error normalization.
+- Consumer authentication.
+
+## Consumer contract
+
+MF Tracker sends:
+
+- `provider: "groq"`.
+- Complete `messages` in their original order.
+- Generic generation options.
+- Application metadata.
+
+MF Tracker does not send:
+
+- A Groq API key.
+- A model identifier.
+- Provider credentials.
+
+The platform selects its configured Groq model and validates the request before provider execution.
+
+## Environment configuration
+
+Required for AI portfolio insights:
+
+- `AI_PLATFORM_BASE_URL`: HTTPS base URL of the standalone platform in production.
+- `AI_PLATFORM_API_KEY`: consumer key accepted by the platform.
+
+Optional:
+
+- `AI_PLATFORM_NETWORK_TIMEOUT_MS`: backend network timeout in milliseconds; defaults to 30000.
+
+The platform's provider credentials and model configuration remain on the standalone platform.
+
+## Current limitations
+
+- A database-backed consumer registry is out of scope.
+- The platform's process-local rate limiter is not shared across instances.
+- The MF Tracker backend does not fall back to local execution when the platform is unavailable.
+- No external repository, deployment, or production configuration action is part of this repository.

@@ -2,7 +2,7 @@
 
 ## Prompt and Response
 
-The Groq prompt receives:
+The AI prompt receives:
 
 - Current portfolio totals, one-day movement, and largest mutual-fund allocation
 - Data-availability notes that distinguish inferred categories from verified exposure
@@ -10,7 +10,7 @@ The Groq prompt receives:
 - A bounded set of trusted, high-confidence macro headlines for conditional observations; RSS summaries and company-specific headlines are excluded
 - Data freshness and limitations
 
-`GROQ_API_KEY` is used first. If it fails, `GROQ_API_KEY_ALTERNATE` is used when configured. A successful primary-key request does not try the alternate key.
+MF Tracker does not receive or send a Groq credential. The standalone AI Execution Platform owns the Groq credential and provider fallback behavior. MF Tracker sends only its platform consumer key, complete messages, and generic execution options.
 
 The response supports the original `summary` and `cards` fields while adding:
 
@@ -32,7 +32,7 @@ The model does not set relevance scores or freshness status. Market News display
 
 The model prompt omits raw scheme holdings, per-fund returns, and unverified category allocations. It includes calculated portfolio totals and only a bounded set of trusted, high-confidence macro headlines; RSS summaries and general/company news are excluded. The serialized context is capped at 10,000 characters and the model is limited to 1,800 completion tokens. This prevents unverified stock-to-fund links or generic publisher-review actions from appearing as portfolio insights.
 
-If Groq rejects constrained JSON mode with its specific JSON-validation error, the service retries once without `response_format`; the JSON-only prompt and strict server-side parsing/schema validation remain in force.
+Provider-specific JSON-mode retry behavior belongs to the standalone AI Execution Platform. MF Tracker remains responsible for the prompt, strict response parsing, schema validation, and rule-based fallback.
 
 ## Safety
 

@@ -5,6 +5,7 @@ const request = require('supertest');
 
 const portfolioContextService = require('../services/portfolioContextService');
 const { defaultAIExecutionService } = require('../services/aiExecutionService');
+const AIExecutionError = require('../errors/AIExecutionError');
 
 portfolioContextService.buildEnrichedPortfolioContext = async () => ({
   facts: {
@@ -84,6 +85,46 @@ test('portfolio insight route keeps the existing workflow with mocked AI executi
     assert.ok(Array.isArray(response.body.cards));
     assert.match(capturedPrompts.prompt, /Portfolio context JSON/i);
     assert.match(capturedPrompts.systemPrompt, /financial analyst specializing in Indian mutual funds/i);
+
+    defaultAIExecutionService.generatePortfolioInsight = async () => {
+      throw new AIExecutionError('AI execution service request failed.', {
+        status: 503,
+        code: 'AI_PLATFORM_REQUEST_FAILED',
+      });
+    };
+
+    const unavailableResponse = await request(app)
+      .post('/api/portfolioInsight')
+      .send({
+        refresh: true,
+        portfolio: {
+          portfolio: {
+            currentValue: 100,
+            investedAmount: 100,
+            totalProfitLoss: 0,
+            oneDayChange: 0,
+            oneDayChangePct: 0,
+            latestDate: '2026-12-12',
+          },
+          schemes: [{
+            scheme_code: 123,
+            scheme_name: 'Test Fund',
+            principal: 100,
+            unit: 1,
+          }],
+        },
+      });
+
+    assert.equal(unavailableResponse.status, 503);
+    assert.equal(unavailableResponse.body.error, 'Unable to generate portfolio insight.');
+    assert.equal(
+      unavailableResponse.body.message,
+      'AI insights are temporarily busy. Please try again in a moment.',
+    );
+    assert.equal(
+      JSON.stringify(unavailableResponse.body).includes('AI_PLATFORM_REQUEST_FAILED'),
+      false,
+    );
   } finally {
     defaultAIExecutionService.isConfigured = originalIsConfigured;
     defaultAIExecutionService.generatePortfolioInsight = originalGenerate;

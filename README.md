@@ -35,6 +35,8 @@ Required backend environment:
 - `FRONTEND_URL`
 - `GOOGLE_CLIENT_ID`
 - `GOOGLE_CLIENT_SECRET`
+- `AI_PLATFORM_BASE_URL`
+- `AI_PLATFORM_API_KEY`
 
 Optional backend environment:
 
@@ -43,9 +45,7 @@ Optional backend environment:
 - `GOOGLE_CALLBACK`
 - `RAPIDAPI_KEY`
 - `RAPIDAPI_HOST`
-- `GROQ_API_KEY` - enables AI portfolio insights through the Groq API
-- `GROQ_API_KEY_ALTERNATE` - optional fallback key when the primary Groq key fails
-- `GROQ_MODEL` - optional Groq model ID, defaults to `openai/gpt-oss-20b`
+- `AI_PLATFORM_NETWORK_TIMEOUT_MS` - AI Platform network timeout in milliseconds; defaults to 30000
 - `MARKET_NEWS_REFRESH_MS` - market-news cache lifetime in milliseconds; defaults to 2700000 (45 minutes)
 - `MARKET_NEWS_REQUEST_TIMEOUT_MS` - individual market-news provider timeout; defaults to 5000
 - `MARKET_NEWS_DUPLICATE_SIMILARITY_THRESHOLD` - near-duplicate headline similarity threshold; defaults to 0.86
@@ -93,7 +93,7 @@ npm test
 - `/user/holdings` - authenticated holdings CRUD
 - `/schemes` - DB-backed scheme metadata
 - `/api/mf` - mutual fund NAV lookup
-- `/api/portfolioInsight` - structured AI portfolio insight cards and validated Market News through the Groq API
+- `/api/portfolioInsight` - structured AI portfolio insight cards and validated Market News through the standalone AI Platform
 
 The backend owns provider selection for `/api/mf`. It compares normalized latest dates from mfapi and optional RapidAPI data, preserves mfapi history, and uses the newer valid latest entry. Frontend consumers do not choose a provider.
 
@@ -103,10 +103,11 @@ API article fields are serialized as plain text. `sourceUrl` and `sources[].sour
 
 ## Deployment Notes
 
-Frontend and backend can still deploy independently from this monorepo:
+Frontend and backend can deploy independently from this monorepo. The standalone AI Execution Platform is deployed separately:
 
 - Netlify frontend base directory: `frontend`
 - Render backend root directory: `backend`
+- Standalone AI Platform: managed in its own repository and deployment
 
 Set each service's environment variables in the hosting provider. Do not commit `.env` files.
 
@@ -114,7 +115,10 @@ Production security defaults:
 
 - Render backend: set `NODE_ENV=production` and `FRONTEND_URL=https://mf-snapshot.netlify.app`.
 - Netlify frontend: `frontend/netlify.toml` pins Node 22, disables source maps through Vite config, and defines browser security headers.
-- Keep provider credentials (`GROQ_API_KEY`, `GROQ_API_KEY_ALTERNATE`, `RAPIDAPI_KEY`, Google secret, Mongo URI) backend-only.
+- Keep provider credentials (`RAPIDAPI_KEY`, Google secret, Mongo URI) backend-only. Groq credentials remain on the standalone AI Platform.
+- Keep `AI_PLATFORM_API_KEY` backend-only. The backend sends it only to the standalone AI Platform over HTTPS.
+
+MF Tracker owns portfolio prompts and business rules. The standalone AI Platform receives complete messages and executes them without modifying content. MF Tracker no longer has a local AI execution mode.
 
 ## Security Automation
 
