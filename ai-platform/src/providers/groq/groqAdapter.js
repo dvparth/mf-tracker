@@ -17,7 +17,7 @@ function getRetryAfterSeconds(message, retryAfterHeader) {
 }
 
 function createGroqAdapter({ config, fetchImpl = global.fetch }) {
-  async function fetchCompletion(apiKey, body, signal) {
+  async function fetchCompletion(apiKey, body, signal) {    
     return fetchImpl(config.endpoint, {
       method: 'POST',
       headers: {

@@ -20,7 +20,6 @@ function rawResponse(status, text, headers = {}) {
 function baseRequest() {
   return {
     provider: 'groq',
-    model: 'test-model',
     messages: [
       { role: 'system', content: 'System prompt' },
       { role: 'user', content: 'User prompt' },
@@ -58,13 +57,10 @@ test('developer messages are rejected by the configured Groq contract', async ()
   }), (error) => error instanceof AIPlatformError && error.code === 'INVALID_REQUEST');
 });
 
-test('request validation rejects unsupported providers, models, and generation options', async () => {
+test('request validation rejects unsupported providers and generation options', async () => {
   const client = createAIClient({ env: env(), fetchImpl: async () => {} });
   await assert.rejects(client.generate({ ...baseRequest(), provider: 'other' }), (error) => (
     error.code === 'UNSUPPORTED_PROVIDER'
-  ));
-  await assert.rejects(client.generate({ ...baseRequest(), model: 'other-model' }), (error) => (
-    error.code === 'UNSUPPORTED_MODEL'
   ));
   await assert.rejects(client.generate({
     ...baseRequest(),
@@ -101,6 +97,28 @@ test('supported message roles reach the provider unchanged', async () => {
   });
 
   assert.deepEqual(capturedBody.messages, messages);
+  assert.equal(capturedBody.model, 'test-model');
+});
+
+test('consumer-supplied models are ignored', async () => {
+  let capturedBody;
+  const client = createAIClient({
+    env: env(),
+    fetchImpl: async (_url, options) => {
+      capturedBody = JSON.parse(options.body);
+      return jsonResponse(200, {
+        model: 'test-model',
+        choices: [{ message: { content: 'ok' } }],
+      });
+    },
+  });
+
+  await client.generate({
+    ...baseRequest(),
+    model: 'consumer-selected-model',
+  });
+
+  assert.equal(capturedBody.model, 'test-model');
 });
 
 test('missing credentials are reported safely', async () => {

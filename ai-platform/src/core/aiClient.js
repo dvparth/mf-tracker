@@ -8,9 +8,12 @@ function createAIClient({
 } = {}) {
   async function generate(request) {
     validateRequest(request);
-    validateProviderModel(request.provider, request.model, env);
+    const config = validateProviderModel(request.provider, undefined, env);
     const adapter = createProviderAdapter(request.provider, { env, fetchImpl });
-    return adapter.generate(request);
+    return adapter.generate({
+      ...request,
+      model: config.defaultModel,
+    });
   }
 
   function isConfigured(provider) {

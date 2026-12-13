@@ -45,7 +45,11 @@ Optional backend environment:
 - `RAPIDAPI_HOST`
 - `GROQ_API_KEY` - enables AI portfolio insights through the Groq API
 - `GROQ_API_KEY_ALTERNATE` - optional fallback key when the primary Groq key fails
-- `GROQ_MODEL` - optional Groq model ID, defaults to `openai/gpt-oss-20b`
+- `GROQ_MODEL` - optional local-mode Groq model ID, defaults to `openai/gpt-oss-20b`; remote mode uses the AI Platform's configured model
+- `AI_EXECUTION_MODE` - `local` or `remote`; defaults to `local`
+- `AI_PLATFORM_BASE_URL` - standalone AI Platform HTTPS URL for remote mode
+- `AI_PLATFORM_API_KEY` - consumer key for remote mode
+- `AI_PLATFORM_NETWORK_TIMEOUT_MS` - remote network timeout in milliseconds; defaults to 30000
 - `MARKET_NEWS_REFRESH_MS` - market-news cache lifetime in milliseconds; defaults to 2700000 (45 minutes)
 - `MARKET_NEWS_REQUEST_TIMEOUT_MS` - individual market-news provider timeout; defaults to 5000
 - `MARKET_NEWS_DUPLICATE_SIMILARITY_THRESHOLD` - near-duplicate headline similarity threshold; defaults to 0.86
@@ -115,6 +119,9 @@ Production security defaults:
 - Render backend: set `NODE_ENV=production` and `FRONTEND_URL=https://mf-snapshot.netlify.app`.
 - Netlify frontend: `frontend/netlify.toml` pins Node 22, disables source maps through Vite config, and defines browser security headers.
 - Keep provider credentials (`GROQ_API_KEY`, `GROQ_API_KEY_ALTERNATE`, `RAPIDAPI_KEY`, Google secret, Mongo URI) backend-only.
+- Keep `AI_PLATFORM_API_KEY` backend-only. Remote mode sends it only to the standalone AI Platform over HTTPS.
+
+MF Tracker owns portfolio prompts and business rules. The standalone AI Platform receives complete messages and executes them without modifying content. Local mode remains the default and remote failures never silently fall back to local execution.
 
 ## Security Automation
 

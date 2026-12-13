@@ -38,7 +38,8 @@ function getProviderConfig(provider, env = process.env) {
 
 function validateProviderModel(provider, model, env) {
   const config = getProviderConfig(provider, env);
-  if (!config.allowedModels.includes(model)) {
+  const selectedModel = model === undefined ? config.defaultModel : model;
+  if (!config.allowedModels.includes(selectedModel)) {
     throw new AIPlatformError('Unsupported AI model.', {
       status: 400,
       code: 'UNSUPPORTED_MODEL',

@@ -12,7 +12,6 @@
 ```json
 {
   "provider": "groq",
-  "model": "configured-model",
   "messages": [
     { "role": "system", "content": "Consumer-generated system prompt" },
     { "role": "user", "content": "Consumer-generated user prompt" }
@@ -32,7 +31,8 @@
 ### Validation
 
 - `provider` must be a supported provider identifier.
-- `model` must be in the provider's configured allowlist.
+- The platform selects the provider model from its configured default.
+- A consumer-supplied `model` field is ignored.
 - `messages` must be a non-empty array with at most 20 entries.
 - Supported roles are `system`, `user`, and `assistant`.
 - `developer` is not supported by the configured Groq chat-completions contract and is rejected.
@@ -50,7 +50,7 @@ The platform does not alter message content.
 ```json
 {
   "reply": "Provider text output",
-  "model": "Provider-reported or requested model",
+  "model": "Provider-reported model",
   "provider": "groq"
 }
 ```

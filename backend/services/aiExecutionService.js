@@ -1,25 +1,36 @@
 const { createAIClient } = require('../../ai-platform');
+const { createRemoteAIExecutionAdapter } = require('../adapters/remoteAIExecutionAdapter');
 
-const DEFAULT_MODEL = 'openai/gpt-oss-20b';
 const DEFAULT_MAX_TOKENS = 1800;
 
 function createAIExecutionService({
   mode = process.env.AI_EXECUTION_MODE || 'local',
-  client = createAIClient(),
+  client,
+  remoteClient,
   env = process.env,
 } = {}) {
-  if (mode !== 'local') {
+  if (mode !== 'local' && mode !== 'remote') {
     throw new Error(`Unsupported AI execution mode: ${mode}`);
   }
 
+  const executionClient = mode === 'local'
+    ? (client || createAIClient({ env }))
+    : (remoteClient || createRemoteAIExecutionAdapter({
+      baseUrl: env.AI_PLATFORM_BASE_URL,
+      apiKey: env.AI_PLATFORM_API_KEY,
+      timeoutMs: env.AI_PLATFORM_NETWORK_TIMEOUT_MS,
+      env,
+    }));
+
   function isConfigured() {
-    return client.isConfigured('groq');
+    return mode === 'local'
+      ? executionClient.isConfigured('groq')
+      : executionClient.isConfigured();
   }
 
   async function generatePortfolioInsight({ systemPrompt, prompt }) {
-    return client.generate({
+    return executionClient.generate({
       provider: 'groq',
-      model: env.GROQ_MODEL || DEFAULT_MODEL,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: prompt },

@@ -19,9 +19,6 @@ function validateRequest(request) {
   if (typeof request.provider !== 'string' || !request.provider.trim()) {
     invalid('A provider identifier is required.');
   }
-  if (typeof request.model !== 'string' || !request.model.trim()) {
-    invalid('A model identifier is required.');
-  }
   if (!Array.isArray(request.messages) || request.messages.length === 0) {
     invalid('Messages must be a non-empty array.');
   }
