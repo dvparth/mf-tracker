@@ -1,21 +1,17 @@
-class AIPlatformError extends Error {
+class AIExecutionError extends Error {
   constructor(message, {
     status = 502,
-    code = 'AI_PROVIDER_ERROR',
+    code = 'AI_EXECUTION_ERROR',
     retryAfterSeconds = null,
-    cause = null,
   } = {}) {
     super(message);
-    this.name = 'AIPlatformError';
+    this.name = 'AIExecutionError';
     this.status = status;
     this.code = code;
     if (retryAfterSeconds !== null) {
       this.retryAfterSeconds = retryAfterSeconds;
     }
-    if (cause) {
-      this.cause = cause;
-    }
   }
 }
 
-module.exports = AIPlatformError;
+module.exports = AIExecutionError;

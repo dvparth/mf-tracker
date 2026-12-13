@@ -1,5 +1,5 @@
 const axios = require('axios');
-const { AIPlatformError } = require('../../ai-platform');
+const AIExecutionError = require('../errors/AIExecutionError');
 
 const DEFAULT_NETWORK_TIMEOUT_MS = 30_000;
 
@@ -19,7 +19,7 @@ function normalizeRemoteResponse(data) {
     || typeof data.provider !== 'string'
     || !data.provider.trim()
   ) {
-    throw new AIPlatformError('AI execution service returned an invalid response.', {
+    throw new AIExecutionError('AI execution service returned an invalid response.', {
       status: 502,
       code: 'INVALID_REMOTE_RESPONSE',
     });
@@ -35,20 +35,20 @@ function normalizeRemoteResponse(data) {
 function normalizeRemoteError(error) {
   const status = error?.response?.status;
   if (status === 401) {
-    return new AIPlatformError('AI execution authentication failed.', {
+    return new AIExecutionError('AI execution authentication failed.', {
       status: 401,
       code: 'AI_PLATFORM_AUTH_FAILED',
     });
   }
   if (status === 400) {
-    return new AIPlatformError('AI execution request was invalid.', {
+    return new AIExecutionError('AI execution request was invalid.', {
       status: 400,
       code: 'AI_PLATFORM_INVALID_REQUEST',
     });
   }
   if (status === 429) {
     const retryAfter = Number(error?.response?.headers?.['retry-after']);
-    return new AIPlatformError('AI execution service is rate-limited.', {
+    return new AIExecutionError('AI execution service is rate-limited.', {
       status: 429,
       code: 'AI_PLATFORM_RATE_LIMITED',
       retryAfterSeconds: Number.isFinite(retryAfter) && retryAfter > 0
@@ -57,25 +57,25 @@ function normalizeRemoteError(error) {
     });
   }
   if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') {
-    return new AIPlatformError('AI execution request timed out.', {
+    return new AIExecutionError('AI execution request timed out.', {
       status: 504,
       code: 'AI_PLATFORM_TIMEOUT',
     });
   }
   if (status === 504) {
-    return new AIPlatformError('AI execution request timed out.', {
+    return new AIExecutionError('AI execution request timed out.', {
       status: 504,
       code: 'AI_PLATFORM_TIMEOUT',
     });
   }
   if (Number.isInteger(status) && status >= 400 && status < 600) {
-    return new AIPlatformError('AI execution service request failed.', {
+    return new AIExecutionError('AI execution service request failed.', {
       status,
       code: 'AI_PLATFORM_REQUEST_FAILED',
     });
   }
-  return new AIPlatformError('AI execution service request failed.', {
-    status: 502,
+  return new AIExecutionError('AI execution service request failed.', {
+    status: 503,
     code: 'AI_PLATFORM_REQUEST_FAILED',
   });
 }
@@ -108,7 +108,7 @@ function createRemoteAIExecutionAdapter({
 
   async function generate(request) {
     if (!isConfigured()) {
-      throw new AIPlatformError('AI execution service is not configured.', {
+      throw new AIExecutionError('AI execution service is not configured.', {
         status: 503,
         code: 'AI_PLATFORM_NOT_CONFIGURED',
       });
@@ -128,7 +128,7 @@ function createRemoteAIExecutionAdapter({
       );
       return normalizeRemoteResponse(response?.data);
     } catch (error) {
-      if (error instanceof AIPlatformError) {
+      if (error instanceof AIExecutionError) {
         throw error;
       }
       throw normalizeRemoteError(error);
