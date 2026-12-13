@@ -86,6 +86,7 @@ function createRemoteAIExecutionAdapter({
   httpClient = axios,
   timeoutMs = DEFAULT_NETWORK_TIMEOUT_MS,
   env = process.env,
+  logger = console,
 } = {}) {
   const normalizedBaseUrl = typeof baseUrl === 'string'
     ? baseUrl.trim().replace(/\/+$/, '')
@@ -130,6 +131,12 @@ function createRemoteAIExecutionAdapter({
     } catch (error) {
       if (error instanceof AIExecutionError) {
         throw error;
+      }
+      if (!error?.response) {
+        logger.warn('[aiExecution] AI Platform connection failed', {
+          code: typeof error?.code === 'string' ? error.code : 'UNKNOWN',
+          timeoutMs: configuredTimeoutMs,
+        });
       }
       throw normalizeRemoteError(error);
     }

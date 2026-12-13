@@ -111,13 +111,20 @@ test('remote timeout is normalized', async () => {
 });
 
 test('remote failure is propagated as service unavailable', async () => {
+  let loggedDetails;
   const remoteClient = createRemoteAIExecutionAdapter({
     baseUrl: 'https://ai.example.test',
     apiKey: 'consumer-secret',
     httpClient: {
       post: async () => {
-        const error = new Error('network detail');
+        const error = new Error('private network detail');
+        error.code = 'ECONNREFUSED';
         throw error;
+      },
+    },
+    logger: {
+      warn: (_message, details) => {
+        loggedDetails = details;
       },
     },
   });
@@ -132,4 +139,8 @@ test('remote failure is propagated as service unavailable', async () => {
     error.code === 'AI_PLATFORM_REQUEST_FAILED'
     && error.status === 503
   ));
+  assert.deepEqual(loggedDetails, {
+    code: 'ECONNREFUSED',
+    timeoutMs: 30000,
+  });
 });
