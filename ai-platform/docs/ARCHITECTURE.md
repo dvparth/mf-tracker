@@ -2,7 +2,7 @@
 
 ## Boundary
 
-The AI Execution Platform is a generic execution engine. It receives complete messages assembled by the consumer application and returns normalized text and provider metadata.
+Provider-extensible AI execution platform, currently supporting Groq. It receives complete messages assembled by the consumer application and returns normalized text and provider metadata.
 
 The platform does not:
 

@@ -29,19 +29,26 @@ function createGroqAdapter({ config, fetchImpl = global.fetch }) {
     });
   }
 
-  async function executeRequest(apiKey, requestBody) {
+  async function executeRequest(apiKey, requestBody, jsonModeRequested) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), config.timeoutMs);
     let response;
     let text;
     try {
       try {
-        response = await fetchCompletion(apiKey, {
-          ...requestBody,
-          response_format: { type: 'json_object' },
-        }, controller.signal);
+        const initialRequestBody = jsonModeRequested
+          ? {
+            ...requestBody,
+            response_format: { type: 'json_object' },
+          }
+          : requestBody;
+        response = await fetchCompletion(apiKey, initialRequestBody, controller.signal);
         text = await response.text();
-        if (response.status === 400 && /failed to validate json/i.test(text)) {
+        if (
+          jsonModeRequested
+          && response.status === 400
+          && /failed to validate json/i.test(text)
+        ) {
           response = await fetchCompletion(apiKey, requestBody, controller.signal);
           text = await response.text();
         }
@@ -58,7 +65,7 @@ function createGroqAdapter({ config, fetchImpl = global.fetch }) {
         });
       }
 
-      if (text.length > config.maxResponseBytes) {
+      if (Buffer.byteLength(text, 'utf8') > config.maxResponseBytes) {
         throw new AIPlatformError('AI provider response exceeded the allowed size.', {
           status: 502,
           code: 'PROVIDER_RESPONSE_TOO_LARGE',
@@ -112,10 +119,11 @@ function createGroqAdapter({ config, fetchImpl = global.fetch }) {
       max_completion_tokens: request.options?.maxTokens ?? 1800,
       temperature: request.options?.temperature ?? 0.2,
     };
+    const jsonModeRequested = request.options?.responseFormat === 'json';
     let lastError;
     for (const apiKey of config.apiKeys) {
       try {
-        return await executeRequest(apiKey, requestBody);
+        return await executeRequest(apiKey, requestBody, jsonModeRequested);
       } catch (error) {
         lastError = error;
       }

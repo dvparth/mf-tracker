@@ -1,7 +1,7 @@
 const AIPlatformError = require('../errors/AIPlatformError');
 
 const SUPPORTED_ROLES = new Set(['system', 'user', 'assistant']);
-const SUPPORTED_RESPONSE_FORMATS = new Set(['json']);
+const SUPPORTED_RESPONSE_FORMATS = new Set(['json', 'text']);
 const MAX_MESSAGES = 20;
 const MAX_MESSAGE_LENGTH = 100_000;
 const MAX_REQUEST_LENGTH = 250_000;

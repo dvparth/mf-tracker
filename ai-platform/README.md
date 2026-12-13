@@ -1,6 +1,6 @@
 # AI Execution Platform
 
-The AI Execution Platform is a provider-agnostic package for executing complete AI messages. It owns provider configuration, request validation, provider adapters, response normalization, timeout handling, retries, and safe error normalization.
+Provider-extensible AI execution platform, currently supporting Groq. It executes complete AI messages and owns provider configuration, request validation, provider adapters, response normalization, timeout handling, retries, and safe error normalization.
 
 The consumer application owns prompt generation, application-specific context, response interpretation, and business rules. The platform only executes the messages it receives.
 

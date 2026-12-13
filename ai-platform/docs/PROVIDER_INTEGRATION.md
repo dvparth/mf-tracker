@@ -1,5 +1,7 @@
 # Provider Integration
 
+Provider-extensible AI execution platform, currently supporting Groq.
+
 ## Current Provider
 
 Phase 1 includes only the Groq adapter. The adapter translates the generic request to Groq's chat-completions request format and translates the response to the generic contract.
@@ -38,3 +40,5 @@ Do not add consumer prompts or business rules to a provider adapter.
 `GROQ_MODEL` selects the configured model. `GROQ_ALLOWED_MODELS` can define a comma-separated allowlist. If no allowlist is provided, only `GROQ_MODEL` is accepted.
 
 The primary key is `GROQ_API_KEY`; `GROQ_API_KEY_ALTERNATE` is optional. The adapter tries each distinct configured key until one succeeds.
+
+The configured Groq chat-completions contract supports `system`, `user`, and `assistant` message roles. It does not directly support `developer` messages, so the platform rejects that role rather than converting it to a system message.

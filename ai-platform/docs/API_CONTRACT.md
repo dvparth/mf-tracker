@@ -35,11 +35,12 @@
 - `model` must be in the provider's configured allowlist.
 - `messages` must be a non-empty array with at most 20 entries.
 - Supported roles are `system`, `user`, and `assistant`.
+- `developer` is not supported by the configured Groq chat-completions contract and is rejected.
 - Message content must be non-empty string data.
 - Message and aggregate request sizes are bounded.
 - `temperature` must be between 0 and 2.
 - `maxTokens` must be an integer between 1 and 32768.
-- `responseFormat` supports `json` or `null`.
+- `responseFormat` supports `json`, `text`, or `null`.
 - `metadata` must be an object when supplied.
 
 The platform does not alter message content.
