@@ -8,7 +8,7 @@ function positiveInteger(value, fallback) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function normalizeRemoteResponse(data) {
+function normalizeRemoteResponse(data, url) {
   if (
     !data
     || typeof data !== 'object'
@@ -22,6 +22,7 @@ function normalizeRemoteResponse(data) {
     throw new AIExecutionError('AI execution service returned an invalid response.', {
       status: 502,
       code: 'INVALID_REMOTE_RESPONSE',
+      url,
     });
   }
 
@@ -32,18 +33,20 @@ function normalizeRemoteResponse(data) {
   };
 }
 
-function normalizeRemoteError(error) {
+function normalizeRemoteError(error, url) {
   const status = error?.response?.status;
   if (status === 401) {
     return new AIExecutionError('AI execution authentication failed.', {
       status: 401,
       code: 'AI_PLATFORM_AUTH_FAILED',
+      url,
     });
   }
   if (status === 400) {
     return new AIExecutionError('AI execution request was invalid.', {
       status: 400,
       code: 'AI_PLATFORM_INVALID_REQUEST',
+      url,
     });
   }
   if (status === 429) {
@@ -54,29 +57,34 @@ function normalizeRemoteError(error) {
       retryAfterSeconds: Number.isFinite(retryAfter) && retryAfter > 0
         ? Math.ceil(retryAfter)
         : null,
+      url,
     });
   }
   if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') {
     return new AIExecutionError('AI execution request timed out.', {
       status: 504,
       code: 'AI_PLATFORM_TIMEOUT',
+      url,
     });
   }
   if (status === 504) {
     return new AIExecutionError('AI execution request timed out.', {
       status: 504,
       code: 'AI_PLATFORM_TIMEOUT',
+      url,
     });
   }
   if (Number.isInteger(status) && status >= 400 && status < 600) {
     return new AIExecutionError('AI execution service request failed.', {
       status,
       code: 'AI_PLATFORM_REQUEST_FAILED',
+      url,
     });
   }
   return new AIExecutionError('AI execution service request failed.', {
     status: 503,
     code: 'AI_PLATFORM_REQUEST_FAILED',
+    url,
   });
 }
 
@@ -115,9 +123,10 @@ function createRemoteAIExecutionAdapter({
       });
     }
 
+    const endpointUrl = `${normalizedBaseUrl}/v1/execute`;
     try {
       const response = await httpClient.post(
-        `${normalizedBaseUrl}/v1/execute`,
+        endpointUrl,
         request,
         {
           headers: {
@@ -127,7 +136,7 @@ function createRemoteAIExecutionAdapter({
           timeout: configuredTimeoutMs,
         },
       );
-      return normalizeRemoteResponse(response?.data);
+      return normalizeRemoteResponse(response?.data, endpointUrl);
     } catch (error) {
       if (error instanceof AIExecutionError) {
         throw error;
@@ -136,9 +145,10 @@ function createRemoteAIExecutionAdapter({
         logger.warn('[aiExecution] AI Platform connection failed', {
           code: typeof error?.code === 'string' ? error.code : 'UNKNOWN',
           timeoutMs: configuredTimeoutMs,
+          aiApiUrl: endpointUrl,
         });
       }
-      throw normalizeRemoteError(error);
+      throw normalizeRemoteError(error, endpointUrl);
     }
   }
 

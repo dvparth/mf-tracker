@@ -142,5 +142,6 @@ test('remote failure is propagated as service unavailable', async () => {
   assert.deepEqual(loggedDetails, {
     code: 'ECONNREFUSED',
     timeoutMs: 30000,
+    aiApiUrl: 'https://ai.example.test/v1/execute',
   });
 });

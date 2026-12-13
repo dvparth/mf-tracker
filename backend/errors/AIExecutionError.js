@@ -3,6 +3,7 @@ class AIExecutionError extends Error {
     status = 502,
     code = 'AI_EXECUTION_ERROR',
     retryAfterSeconds = null,
+    url = null,
   } = {}) {
     super(message);
     this.name = 'AIExecutionError';
@@ -10,6 +11,9 @@ class AIExecutionError extends Error {
     this.code = code;
     if (retryAfterSeconds !== null) {
       this.retryAfterSeconds = retryAfterSeconds;
+    }
+    if (url) {
+      this.url = url;
     }
   }
 }

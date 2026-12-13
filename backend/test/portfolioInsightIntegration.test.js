@@ -37,6 +37,8 @@ const portfolioInsightRoute = require('../routes/portfolioInsight');
 test('portfolio insight route keeps the existing workflow with mocked AI execution', async () => {
   const originalIsConfigured = defaultAIExecutionService.isConfigured;
   const originalGenerate = defaultAIExecutionService.generatePortfolioInsight;
+  const originalConsoleError = console.error;
+  let loggedFailure;
   let capturedPrompts;
   defaultAIExecutionService.isConfigured = () => true;
   defaultAIExecutionService.generatePortfolioInsight = async ({ prompt, systemPrompt }) => {
@@ -57,6 +59,9 @@ test('portfolio insight route keeps the existing workflow with mocked AI executi
   app.use('/api/portfolioInsight', portfolioInsightRoute);
 
   try {
+    console.error = (message, details) => {
+      loggedFailure = { message, details };
+    };
     const response = await request(app)
       .post('/api/portfolioInsight')
       .send({
@@ -90,6 +95,7 @@ test('portfolio insight route keeps the existing workflow with mocked AI executi
       throw new AIExecutionError('AI execution service request failed.', {
         status: 503,
         code: 'AI_PLATFORM_REQUEST_FAILED',
+        url: 'https://ai.example.test/v1/execute',
       });
     };
 
@@ -125,7 +131,15 @@ test('portfolio insight route keeps the existing workflow with mocked AI executi
       JSON.stringify(unavailableResponse.body).includes('AI_PLATFORM_REQUEST_FAILED'),
       false,
     );
+    assert.equal(loggedFailure.message, '[portfolioInsight] failure');
+    assert.equal(loggedFailure.details.code, 'AI_PLATFORM_REQUEST_FAILED');
+    assert.equal(loggedFailure.details.status, 503);
+    assert.equal(loggedFailure.details.method, 'POST');
+    assert.equal(loggedFailure.details.path, '/api/portfolioInsight');
+    assert.match(loggedFailure.details.url, /^http:\/\/[^/]+\/api\/portfolioInsight$/);
+    assert.equal(loggedFailure.details.aiApiUrl, 'https://ai.example.test/v1/execute');
   } finally {
+    console.error = originalConsoleError;
     defaultAIExecutionService.isConfigured = originalIsConfigured;
     defaultAIExecutionService.generatePortfolioInsight = originalGenerate;
   }
